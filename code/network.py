@@ -80,15 +80,44 @@ def build_branch_ybus(tables, idx):
 
     return Y
 
+def shunt_admittances(tables, idx):
+    """Shunt admittance at each bus (pu), as a vector of length n."""
+    base_mva = tables["Network"]["base_mva"][0]
+    base_kv = dict(zip(tables["Node"]["name"], tables["Node"]["base_kv"]))
+
+    y_sh = np.zeros(len(idx), dtype=complex)
+    for sh in tables["Shunt"].itertuples():
+        k = idx[sh.node]
+
+        # (S1 shunt formula, with sections and nom_u_kv)
+        y_sh[k] += sh.sections * (sh.p_mw - 1j * sh.q_mvar) / base_mva * (
+            base_kv[sh.node] / sh.nom_u_kv) ** 2
+
+    return y_sh
+
+
+def build_ybus(tables, idx):
+    """Full Ybus = branches + shunts on the diagonal. Returns both."""
+    Y_branch = build_branch_ybus(tables, idx)
+    Ybus = Y_branch + np.diag(shunt_admittances(tables, idx))
+    return Ybus, Y_branch
 
 if __name__ == "__main__":
     from pathlib import Path
     from case_io import load_case
 
-    tables = load_case(Path(__file__).parent.parent / "cases" / "json" / "ieee14.json")
-    idx = bus_index(tables)
-    Y = build_branch_ybus(tables, idx)
-    print("Y[0,1] =", np.round(Y[0, 1], 4))
-    print("Y[0,0] =", np.round(Y[0, 0], 4))
-    print("Y[3,6] =", np.round(Y[3, 6], 4))
-    print("Y[3,3] =", np.round(Y[3, 3], 4))
+    for case in ["ieee14", "ieee30", "ieee57", "ieee118", "ieee300"]:
+        tables = load_case(Path(__file__).parent.parent / "cases" / "json" / f"{case}.json")
+        idx = bus_index(tables)
+        Ybus, Y_branch = build_ybus(tables, idx)
+        base_mva = tables["Network"]["base_mva"][0]
+
+        V = np.zeros(len(idx), dtype=complex)
+        S_ref = np.zeros(len(idx), dtype=complex)
+        for r in tables["Result_Node"].itertuples():
+            k = idx[r.node]
+            V[k] = r.vm_pu * np.exp(1j * np.deg2rad(r.va_degree))
+            S_ref[k] = -(r.p_mw + 1j * r.q_mvar) / base_mva
+
+        S = V * np.conj(Y_branch @ V)
+        print(case, "max error (pu):", np.abs(S - S_ref).max())
