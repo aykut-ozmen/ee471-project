@@ -102,6 +102,41 @@ def build_ybus(tables, idx):
     Ybus = Y_branch + np.diag(shunt_admittances(tables, idx))
     return Ybus, Y_branch
 
+def bus_data(tables, idx):
+    """Bus types, scheduled injections (pu, generation positive) and start voltages."""
+    base_mva = tables["Network"]["base_mva"][0]
+    n = len(idx)
+
+    bus_type = ["pq"] * n
+    P_spec = np.zeros(n)
+    Q_spec = np.zeros(n)
+    V_mag = np.ones(n)    # flat start: 1 pu ...
+    V_ang = np.zeros(n)   # ... and 0 rad
+
+    for ld in tables["Load"].itertuples():
+        k = idx[ld.node]
+        # a load consumes, so subtract its p and q (in pu) from P_spec[k] and Q_spec[k]
+        P_spec[k] -= ld.p_mw / base_mva
+        Q_spec[k] -= ld.q_mvar / base_mva
+
+    for g in tables["Generator"].itertuples():
+        k = idx[g.node]
+        bus_type[k] = "pv"
+        # bus k becomes "pv"; add the generator's p (pu) to P_spec[k];
+        P_spec[k] += g.p_mw / base_mva
+        # its vm_pu becomes the voltage magnitude of bus k
+        V_mag[k] = g.vm_pu
+
+    for eg in tables["ExternalGrid"].itertuples():
+        k = idx[eg.node]
+        bus_type[k] = "slack"
+        # bus k becomes "slack"; set V_mag[k] from vm_pu;
+        V_mag[k] = eg.vm_pu
+        # V_ang[k] from va_degree (converted to radians)
+        V_ang[k] = np.deg2rad(eg.va_degree)
+
+    return bus_type, P_spec, Q_spec, V_mag, V_ang
+
 if __name__ == "__main__":
     from pathlib import Path
     from case_io import load_case
@@ -121,3 +156,10 @@ if __name__ == "__main__":
 
         S = V * np.conj(Y_branch @ V)
         print(case, "max error (pu):", np.abs(S - S_ref).max())
+
+    tables = load_case(Path(__file__).parent.parent / "cases" / "json" / "ieee14.json")
+    idx = bus_index(tables)
+    bus_type, P_spec, Q_spec, V_mag, V_ang = bus_data(tables, idx)
+    print(bus_type)
+    print("matches Node.bus_type:", bus_type == list(tables["Node"]["bus_type"]))
+    print("Bus 2: P_spec =", P_spec[1], " V_mag =", V_mag[1])    
