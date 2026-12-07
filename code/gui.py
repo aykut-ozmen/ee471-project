@@ -48,7 +48,7 @@ def show_table(event=None):
 
 
 def run_clicked():
-    """Read the solver settings, run the load flow and show the results."""
+    """Read the solver settings, run the power flow and show the results."""
     if state["tables"] is None:
         messagebox.showwarning("No case", "Load a case first.")
         return
@@ -80,7 +80,7 @@ def run_clicked():
         V_mag, V_ang, iters, converged, history = newton_raphson(
             Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=tol, max_iter=max_iter)
     except Exception as error:
-        messagebox.showerror("Error", f"The load flow could not be run:\n{error}")
+        messagebox.showerror("Error", f"The power flow could not be run:\n{error}")
         return
 
     # 3. Show the results
