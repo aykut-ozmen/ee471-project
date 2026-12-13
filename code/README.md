@@ -19,30 +19,30 @@ If Windows shows "Windows protected your PC", choose **More info → Run anyway*
 
 ### From the source code
 Requirements:
-- Python 3.11 or higher (Tkinter is included with the standard Windows installer)
-- `numpy`
-- `pandas`
+- Python 3.11 or higher
+- the packages in `requirements.txt`: `numpy`, `pandas`, `PySide6`
 
 From the `code` folder:
 ```
 python -m venv .venv
 .venv\Scripts\activate
-pip install numpy pandas
-python gui.py
+pip install -r requirements.txt
+python main.py
 ```
+`python main.py ../cases/json/ieee14.json` opens a case straight away.
 
 ## Using the program
-1. **Load case** opens a case file, for example `cases/json/ieee14.json`.
-2. **Case data** shows the input tables. Choose a table (Node, ExternalGrid, Generator, Load, Shunt, Line or Transformer) in the dropdown.
-3. **Solver settings:**
-   - **Tolerance (pu)** is the convergence limit for the largest power mismatch.
+1. **File → Open case** (Ctrl+O) opens a case file, for example `cases/json/ieee14.json`. A JSON file can also be dropped on the window.
+2. **Case data** shows the input tables, one tab per table (Node, ExternalGrid, Generator, Load, Shunt, Line, Transformer). Click a column header to sort. Ctrl+C copies the selected cells, ready to paste into Excel.
+3. **Newton-Raphson Solver:**
+   - **Tolerance (pu)** is the convergence limit for the largest power mismatch. The default is 1e-6 pu.
    - **Max iterations** is the iteration limit.
-4. **Run power flow** solves the case. The **Results** box shows:
-   - whether the solution converged, and in how many iterations
-   - the total P and Q losses
-   - |V| and the angle of every bus
-
-Invalid settings, a case without a slack bus and non-convergence are each reported in a message window.
+4. **Run power flow** (or F5) solves the case. The **Results** box has three tabs:
+   - **Summary:** status, iterations, max mismatch, solution time (in total and by stage), total P and Q losses, and the lowest and highest |V|
+   - **Buses:** the type, |V| and angle of every bus
+   - **Convergence:** the largest mismatch at each iteration
+5. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time.
+6. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
 
 ## Files in `code`
 
@@ -52,11 +52,16 @@ Invalid settings, a case without a slack bus and non-convergence are each report
 | `network.py` | `bus_index`, `build_branch_ybus`, `shunt_admittances`, `build_ybus`: network model and bus admittance matrix. `bus_data`: bus types, specified P and Q, starting voltages |
 | `solver.py` | `power_injections`, `mismatch`, `jacobian`, `newton_raphson`: the polar Newton–Raphson solver |
 | `results.py` | `total_losses`, `bus_table`: post-processing of the solution |
-| `gui.py` | Tkinter user interface |
+| `engine.py` | `run_power_flow(tables, settings)`: the one call between the calculation modules and the user interface. Returns a `PowerFlowResult` with the results, stage timings and messages |
+| `main.py` | Starts the program |
+| `ui/main_window.py` | Main window (PySide6) |
+| `ui/table_model.py` | Shows a DataFrame in a sortable, copyable table |
+| `ui/messages_panel.py` | Messages panel |
+| `gui.py` | Old Tkinter user interface, to be removed once the PySide6 one is tested |
 
-The calculation modules do not depend on the user interface.
+The calculation modules do not depend on the user interface. The user interface calls only `engine.run_power_flow`; the engine decides what the messages say and the user interface displays them.
 
-Running `network.py`, `solver.py` or `results.py` directly runs a check against the reference results stored in the five IEEE case files.
+Running `network.py`, `solver.py`, `results.py` or `engine.py` directly runs a check against the reference results stored in the five IEEE case files.
 
 ## Modelling
 All quantities are converted to per unit:
@@ -105,7 +110,7 @@ All five provided cases were solved from a flat start with tolerance 1e-8 pu.
 From the `code` folder, with the virtual environment active:
 ```
 pip install pyinstaller
-pyinstaller --onefile --windowed --name PowerFlow gui.py
+pyinstaller --onefile --windowed --name PowerFlowAnalysis main.py
 ```
 The executable is created in `code/dist`. Copy it to `release/`, because `dist/` is excluded from the repository.
 
