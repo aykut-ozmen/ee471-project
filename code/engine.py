@@ -25,11 +25,18 @@ from solver import newton_raphson
 from results import total_losses
 
 
+DEFAULT_VMIN_PU = 0.95   # voltage limits for buses that have none in the case file
+DEFAULT_VMAX_PU = 1.05
+
+
 @dataclass
 class Settings:
     """What the user chose in the solver box."""
     tol_pu: float = 1e-6        # stop when the largest mismatch (pu) is below this
     max_iter: int = 20
+    # Manual voltage limits for every bus. None: each bus uses its own limits from the case.
+    manual_vmin_pu: float = None
+    manual_vmax_pu: float = None
 
 
 @dataclass
@@ -64,9 +71,13 @@ class PowerFlowResult:
     p_loss_mw: float = math.nan
     q_loss_mvar: float = math.nan
 
-    # filled in later by the engine track
-    vmin_pu: np.ndarray = None      # voltage limits per bus (decision 4.5)
+    # voltage limits and the check against them, one entry per bus
+    vmin_pu: np.ndarray = None
     vmax_pu: np.ndarray = None
+    limits_source: str = ""         # "case" or "manual"
+    voltage_status: list = field(default_factory=list)   # "over", "under" or "ok"
+
+    # filled in later by the engine track
     islands: list = None            # list of lists of bus names (T4)
     branch_flows: pd.DataFrame = None   # flows and loading per line and transformer (R11)
 
@@ -89,19 +100,72 @@ class PowerFlowResult:
     def total_time_s(self):
         return self.timings_s.get("total", math.nan)
 
+    def count_violations(self):
+        """(number of overvoltage buses, number of undervoltage buses)."""
+        return self.voltage_status.count("over"), self.voltage_status.count("under")
+
     def bus_table(self):
-        """Bus results as a DataFrame: bus, type, |V| (pu), angle (deg)."""
+        """Bus results as a DataFrame: bus, type, |V| (pu), angle (deg), limits, status."""
         return pd.DataFrame({
             "bus": self.bus_names,
             "type": self.bus_types,
             "vm_pu": self.vm_pu,
             "va_degree": self.va_deg,
+            "vmin_pu": self.vmin_pu,
+            "vmax_pu": self.vmax_pu,
+            "status": self.voltage_status,
         })
 
 
 def plural(n, word):
     """plural(1, "iteration") -> "1 iteration", plural(4, "iteration") -> "4 iterations"."""
-    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+    if n == 1:
+        return f"{n} {word}"
+    return f"{n} {word}es" if word.endswith("s") else f"{n} {word}s"
+
+
+def voltage_limits(tables, bus_names, settings, result):
+    """Lower and upper |V| limits (pu) of every bus, in Ybus order.
+
+    Manual limits from the settings apply to every bus. Otherwise each bus uses
+    min_vm_pu / max_vm_pu from the Node table, or the defaults where those are missing.
+    """
+    n = len(bus_names)
+    if settings.manual_vmin_pu is not None:
+        result.limits_source = "manual"
+        result.info(f"Manual voltage limits for every bus: "
+                    f"{settings.manual_vmin_pu:.3f}–{settings.manual_vmax_pu:.3f} pu.")
+        return np.full(n, settings.manual_vmin_pu), np.full(n, settings.manual_vmax_pu)
+
+    result.limits_source = "case"
+    node = tables["Node"].set_index("name")
+    limits = []
+    for column, default in [("min_vm_pu", DEFAULT_VMIN_PU), ("max_vm_pu", DEFAULT_VMAX_PU)]:
+        if column in node.columns:
+            values = pd.to_numeric(node[column], errors="coerce").reindex(bus_names)
+        else:
+            values = pd.Series(np.nan, index=bus_names)
+        missing = int(values.isna().sum())
+        if missing:
+            result.info(f"No {column} in the case for {plural(missing, 'bus')}; using {default} pu.")
+        limits.append(values.fillna(default).to_numpy(dtype=float))
+    return limits[0], limits[1]
+
+
+def check_voltage_limits(result):
+    """Mark every bus as "over", "under" or "ok" and add a warning for each kind of violation."""
+    vm, vmin, vmax = result.vm_pu, result.vmin_pu, result.vmax_pu
+    result.voltage_status = ["over" if v > hi else "under" if v < lo else "ok"
+                             for v, lo, hi in zip(vm, vmin, vmax)]
+
+    for kind, name, sign, limits in [("over", "Overvoltage", ">", vmax),
+                                     ("under", "Undervoltage", "<", vmin)]:
+        buses = [k for k, s in enumerate(result.voltage_status) if s == kind]
+        if not buses:
+            continue
+        shown = [f"{result.bus_names[k]} ({vm[k]:.4f} {sign} {limits[k]:.3f} pu)" for k in buses[:5]]
+        more = f" and {len(buses) - 5} more" if len(buses) > 5 else ""
+        result.warning(f"{name} at {plural(len(buses), 'bus')}: {', '.join(shown)}{more}.")
 
 
 def run_power_flow(tables, settings=None):
@@ -166,6 +230,11 @@ def run_power_flow(tables, settings=None):
     else:
         result.error(f"Newton-Raphson did not converge in {plural(result.iterations, 'iteration')}. "
                      f"Max mismatch {result.max_mismatch_pu:.2e} pu.")
+        return result
+
+    # 5. Voltage limits
+    result.vmin_pu, result.vmax_pu = voltage_limits(tables, result.bus_names, settings, result)
+    check_voltage_limits(result)
     return result
 
 
@@ -177,7 +246,9 @@ if __name__ == "__main__":
         tables = load_case(Path(__file__).parent.parent / "cases" / "json" / f"{case}.json")
         r = run_power_flow(tables, Settings(tol_pu=1e-8))
         stages = ", ".join(f"{k} {v * 1000:.1f} ms" for k, v in r.timings_s.items())
+        over, under = r.count_violations()
         print(f"{case}: converged={r.converged}, {r.iterations} it, "
-              f"P loss {r.p_loss_mw:.3f} MW, Q loss {r.q_loss_mvar:.3f} MVAr | {stages}")
+              f"P loss {r.p_loss_mw:.3f} MW, Q loss {r.q_loss_mvar:.3f} MVAr, "
+              f"{over} over / {under} under | {stages}")
         for m in r.messages:
             print(f"   [{m.level}] {m.text}")

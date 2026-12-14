@@ -6,18 +6,22 @@ from pathlib import Path
 
 import pandas as pd
 from PySide6.QtCore import QSettings, Qt, QThread, Signal
-from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFormLayout, QGroupBox, QLabel,
-                               QLineEdit, QMainWindow, QMessageBox, QPushButton, QSpinBox,
-                               QSplitter, QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtGui import QAction, QColor, QKeySequence
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
+                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                               QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter,
+                               QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from case_io import load_case
-from engine import Settings, plural, run_power_flow
+from engine import DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Settings, plural, run_power_flow
 from ui.messages_panel import MessagesPanel
+from ui.plots import ProfilePlots
 from ui.table_model import DataFrameModel, DataFrameView
 
 INPUT_TABLES = ["Node", "ExternalGrid", "Generator", "Load", "Shunt", "Line", "Transformer"]
 BUS_TYPE_TEXT = {"slack": "Slack", "pv": "PV", "pq": "PQ"}
+STATUS_TEXT = {"over": "Overvoltage", "under": "Undervoltage", "ok": ""}
+VIOLATION_BACKGROUND = QColor("#ffcdd2")   # light red behind |V| and status of a violating bus
 
 BADGE_STYLE = "QLabel {{ background: {bg}; color: white; font-weight: bold; padding: 2px 10px; border-radius: 3px; }}"
 BADGE_COLOURS = {
@@ -26,6 +30,7 @@ BADGE_COLOURS = {
     "CONVERGED": "#2e7d32",
     "NOT CONVERGED": "#c62828",
     "NOT SOLVED": "#c62828",
+    "VIOLATIONS": "#c62828",
 }
 INVALID_FIELD_STYLE = "QLineEdit { border: 2px solid #c62828; }"
 
@@ -96,9 +101,9 @@ class MainWindow(QMainWindow):
         top.setChildrenCollapsible(False)
         top.addWidget(self._build_case_box())
         top.addWidget(self._build_right_side())
-        top.setStretchFactor(0, 3)
-        top.setStretchFactor(1, 2)
-        top.setSizes([700, 500])
+        top.setStretchFactor(0, 1)
+        top.setStretchFactor(1, 1)
+        top.setSizes([560, 640])
 
         # Bottom: messages. The splitter handle between them can be dragged.
         self.messages = MessagesPanel()
@@ -159,6 +164,29 @@ class MainWindow(QMainWindow):
         self.iter_spin.setValue(defaults.max_iter)
         form.addRow("Max iterations", self.iter_spin)
 
+        # Voltage limits: each bus's own limits from the case, or one manual pair for every bus.
+        self.limits_combo = QComboBox()
+        self.limits_combo.addItems(["From case", "Manual"])
+        self.limits_combo.setToolTip(
+            "From case: each bus uses min_vm_pu / max_vm_pu from the case file\n"
+            f"({DEFAULT_VMIN_PU}–{DEFAULT_VMAX_PU} pu where the case has none).\n"
+            "Manual: the two values on the right apply to every bus.")
+        self.vmin_spin = QDoubleSpinBox()
+        self.vmax_spin = QDoubleSpinBox()
+        for spin, value in [(self.vmin_spin, DEFAULT_VMIN_PU), (self.vmax_spin, DEFAULT_VMAX_PU)]:
+            spin.setRange(0.5, 1.5)
+            spin.setDecimals(3)
+            spin.setSingleStep(0.01)
+            spin.setValue(value)
+            spin.setEnabled(False)
+        self.limits_combo.currentTextChanged.connect(self._limits_mode_changed)
+        limits_row = QHBoxLayout()
+        limits_row.addWidget(self.limits_combo)
+        limits_row.addWidget(self.vmin_spin)
+        limits_row.addWidget(QLabel("–"))
+        limits_row.addWidget(self.vmax_spin)
+        form.addRow("Voltage limits (pu)", limits_row)
+
         self.run_button = QPushButton("Run power flow (F5)")
         self.run_button.clicked.connect(self.run_power_flow)
         form.addRow(self.run_button)
@@ -178,6 +206,7 @@ class MainWindow(QMainWindow):
             ("time", "Solution time"), ("stages", "  by stage"),
             ("p_loss", "Total P losses"), ("q_loss", "Total Q losses"),
             ("v_min", "Lowest |V|"), ("v_max", "Highest |V|"),
+            ("limits", "Voltage limits"), ("violations", "Violations"),
         ]:
             label = QLabel()
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -186,12 +215,26 @@ class MainWindow(QMainWindow):
             form.addRow(text, label)
         self.result_tabs.addTab(summary, "Summary")
 
-        # Buses
+        # Buses, with a filter for voltage violations
+        self.bus_results = None     # full bus table of the last run; the model may show a filtered part
         self.bus_model = DataFrameModel(
-            headers={"bus": "Bus", "type": "Type", "vm_pu": "|V| (pu)", "va_degree": "Angle (deg)"},
-            formats={"vm_pu": "{:.4f}", "va_degree": "{:.4f}"},
+            headers={"bus": "Bus", "type": "Type", "vm_pu": "|V| (pu)", "va_degree": "Angle (deg)",
+                     "vmin_pu": "Vmin (pu)", "vmax_pu": "Vmax (pu)", "status": "Status"},
+            formats={"vm_pu": "{:.4f}", "va_degree": "{:.4f}", "vmin_pu": "{:.3f}", "vmax_pu": "{:.3f}"},
+            background=self._bus_background,
         )
-        self.result_tabs.addTab(DataFrameView(self.bus_model, stretch_last=False), "Buses")
+        self.violations_only = QCheckBox("Show violations only")
+        self.violations_only.toggled.connect(self._fill_bus_table)
+        buses_page = QWidget()
+        buses_layout = QVBoxLayout(buses_page)
+        buses_layout.setContentsMargins(4, 4, 4, 4)
+        buses_layout.addWidget(self.violations_only)
+        buses_layout.addWidget(DataFrameView(self.bus_model, stretch_last=False))
+        self.result_tabs.addTab(buses_page, "Buses")
+
+        # |V| and angle profiles
+        self.plots = ProfilePlots()
+        self.result_tabs.addTab(self.plots, "Profiles")
 
         # Convergence: largest mismatch at each iteration
         self.convergence_model = DataFrameModel(
@@ -207,10 +250,14 @@ class MainWindow(QMainWindow):
     def _build_status_bar(self):
         self.status_badge = QLabel()
         self.status_detail = QLabel()
+        self.alarm_badge = QLabel()               # shown only when there are voltage violations
+        self.alarm_badge.setStyleSheet(BADGE_STYLE.format(bg=BADGE_COLOURS["VIOLATIONS"]))
+        self.alarm_badge.hide()
         self.case_label = QLabel("No case open")
         bar = self.statusBar()
         bar.addWidget(self.status_badge)          # left side
         bar.addWidget(self.status_detail)
+        bar.addWidget(self.alarm_badge)
         bar.addPermanentWidget(self.case_label)   # right side
 
     def _set_badge(self, text, detail=""):
@@ -290,7 +337,20 @@ class MainWindow(QMainWindow):
         if tol > 1e-3:
             self.messages.add("warning", f"Tolerance {tol:g} pu is loose; the results may be inaccurate.")
 
-        return Settings(tol_pu=tol, max_iter=self.iter_spin.value())
+        settings = Settings(tol_pu=tol, max_iter=self.iter_spin.value())
+        if self.limits_combo.currentText() == "Manual":
+            vmin, vmax = self.vmin_spin.value(), self.vmax_spin.value()
+            if vmin >= vmax:
+                self.messages.add("error", f"The lower voltage limit ({vmin:.3f} pu) must be below "
+                                           f"the upper one ({vmax:.3f} pu).")
+                return None
+            settings.manual_vmin_pu, settings.manual_vmax_pu = vmin, vmax
+        return settings
+
+    def _limits_mode_changed(self, mode):
+        manual = mode == "Manual"
+        self.vmin_spin.setEnabled(manual)
+        self.vmax_spin.setEnabled(manual)
 
     def run_power_flow(self):
         if self.tables is None:
@@ -353,9 +413,12 @@ class MainWindow(QMainWindow):
         for label in labels.values():
             label.setText("–")
             label.setStyleSheet("")
+        self.alarm_badge.hide()
+        self.bus_results = None
+        self._fill_bus_table()
+        self.plots.show_result(result)     # clears itself unless the result converged
 
         if result is None:
-            self.bus_model.set_dataframe(None)
             self.convergence_model.set_dataframe(None)
             self._set_badge("NO RESULTS")
             return
@@ -391,20 +454,51 @@ class MainWindow(QMainWindow):
         self._set_badge(status, detail)
 
         if not result.converged:
-            # No bus results or losses for a solution that did not converge.
-            self.bus_model.set_dataframe(None)
-            return
+            return   # no bus results, losses or plots for a solution that did not converge
 
         labels["p_loss"].setText(f"{result.p_loss_mw:.3f} MW")
         labels["q_loss"].setText(f"{result.q_loss_mvar:.3f} MVAr")
 
         buses = result.bus_table()
         buses["type"] = buses["type"].map(BUS_TYPE_TEXT)
+        buses["status"] = buses["status"].map(STATUS_TEXT)
         lowest = buses.loc[buses["vm_pu"].idxmin()]
         highest = buses.loc[buses["vm_pu"].idxmax()]
         labels["v_min"].setText(f"{lowest.vm_pu:.4f} pu at {lowest.bus}")
         labels["v_max"].setText(f"{highest.vm_pu:.4f} pu at {highest.bus}")
+
+        if result.limits_source == "manual":
+            labels["limits"].setText(f"manual, {result.vmin_pu[0]:.3f}–{result.vmax_pu[0]:.3f} pu for every bus")
+        else:
+            labels["limits"].setText("from the case, per bus")
+        over, under = result.count_violations()
+        if over or under:
+            labels["violations"].setText(f"{over} overvoltage, {under} undervoltage")
+            labels["violations"].setStyleSheet(f"color: {BADGE_COLOURS['VIOLATIONS']}; font-weight: bold;")
+            self.alarm_badge.setText(f"⚠ {over + under} VOLTAGE VIOLATION{'S' if over + under > 1 else ''}")
+            self.alarm_badge.show()
+        else:
+            labels["violations"].setText("none")
+            labels["violations"].setStyleSheet(f"color: {BADGE_COLOURS['CONVERGED']};")
+
+        self.bus_results = buses
+        self._fill_bus_table()
+
+    def _fill_bus_table(self):
+        """Show all buses, or only the violating ones when the filter is ticked."""
+        buses = self.bus_results
+        n_violations = 0 if buses is None else int((buses["status"] != "").sum())
+        self.violations_only.setText(f"Show violations only ({n_violations})")
+        if buses is not None and self.violations_only.isChecked():
+            buses = buses[buses["status"] != ""].reset_index(drop=True)
         self.bus_model.set_dataframe(buses)
+
+    def _bus_background(self, row, column):
+        """Light red behind |V| and status of a bus outside its voltage limits."""
+        df = self.bus_model.dataframe()
+        if column in ("vm_pu", "status") and df["status"].iat[row] != "":
+            return VIOLATION_BACKGROUND
+        return None
 
     # ------------------------------------------------------------------ helpers
     def _report_error(self, title, text):

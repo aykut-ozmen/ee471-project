@@ -1,17 +1,20 @@
-# Project feedback analysis: power flow tool (10 Dec 2026, updated 11 Dec)
+# Project feedback analysis: power flow tool (10 Dec 2026, updated 14 Dec)
 
 The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-notes.md).
 
 **Section tags:** **A** is the feedback for me, **P1–P7** are the peer notes, and **D5 / D7** are the final-demo notes under Peer 5 and Peer 7. A point is credited to the professor only where the notes say so (P1 zone analysis, P7 flat start).
 
-**Status column:** this is the first-review build as described in earlier sessions: `case_io`, `network`, `solver`, `results` and `gui`. I couldn't open the repo folder this time, so check each status before relying on it.
+**Status column:** checked against the repo on 14 Dec, after the PySide6 GUI, the engine interface (`engine.py`), voltage limits and profile plots went in.
 
-## 0. Decisions so far (11 Dec)
+## 0. Decisions so far (updated 14 Dec)
 
 - **Final demo: 26 Dec 2026.**
 - **GUI: move from Tkinter to PySide6 (Qt).** Claude writes the GUI code directly. The professor and the assistant weren't much interested in the GUI code itself. The power-system code is still written by me.
 - **Two parallel tracks:** I work on the engine while Claude builds the GUI (§5).
-- Still open: §4.2 (bus out of service / delete), §4.3 (island with a generator but no slack), §4.5 (where the voltage limits come from).
+- **Newton–Raphson only** (13 Dec). No second solution method.
+- **Bus out of service / delete** (14 Dec, §4.2): out of service de-energises the attached elements but leaves their own flags alone; delete asks first, then removes the bus and everything attached.
+- **Island with a generator but no slack** (14 Dec, §4.3): not solved by default, with a warning; optional checkbox to pick a slack automatically.
+- **Voltage limits** (14 Dec, §4.5): from the case file, 0.95–1.05 pu where missing, plus a manual override. Done.
 
 ## 1. Themes that came up most
 
@@ -35,10 +38,10 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 | # | Requirement | From | Status |
 |---|---|---|---|
 | S1 | Sparse Ybus, Jacobian and linear solve | A, P1, P2, P4 | Not started (dense numpy) |
-| S2 | Show the solve time | A, P1 | Not started |
+| S2 | Show the solve time | A, P1 | **Done**: total and by stage (Summary tab, status line) |
 | S3 | IEEE300 times from the notes: 354 ms with LU but no sparse library, 20 ms with one | P1, P4 | Reference target |
-| S4 | Default tolerance of 1e-6 pu | P1 | Check the current default |
-| S5 | Q limits: a PV bus that exceeds its limit becomes PQ, and may later switch back to PV | P1, P4 | Not started (postponed at first review) |
+| S4 | Default tolerance of 1e-6 pu | P1 | **Done** in the GUI and `engine.Settings` (`newton_raphson`'s own default is still 1e-8) |
+| S5 | Q limits: a PV bus that exceeds its limit becomes PQ, and may later switch back to PV | P1, P4 | Not started. The data has `min_q_mvar` / `max_q_mvar` for generators and external grids |
 | S6 | Performance vs. accuracy matters, and the final demo will most likely use a large case | A | — |
 | S7 | Flat start: the professor wasn't much interested | P7 | Low priority |
 
@@ -60,8 +63,8 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 |---|---|---|---|
 | E1 | Add, delete, enable and disable elements | P2 | Add/edit dialog planned for first review (confirm); no delete |
 | E2 | In-service checkboxes for buses and lines (a line checkbox acts like a circuit breaker) | P4, P6, P7 | Ybus skips `in_service = false`; no checkbox in the GUI |
-| E3 | When a bus goes out of service, what happens to its loads, generators and branches? Is the whole substation out? | P4, P6 | Decision needed (§4.2) |
-| E4 | When a bus is deleted, are its connected elements deleted too? | P4 | Decision needed (§4.2) |
+| E3 | When a bus goes out of service, what happens to its loads, generators and branches? Is the whole substation out? | P4, P6 | Decided (§4.2) |
+| E4 | When a bus is deleted, are its connected elements deleted too? | P4 | Decided (§4.2): yes, after asking |
 | E5 | Bus type can be changed (e.g. a dam that is running vs. one that isn't) | P6 | Not started |
 | E6 | Unticking a PV bus makes it PQ ("how though?") | P6 | Covered by §4.1 |
 | E7 | A physical generator can be added as a PQ bus | P3 | Covered by §4.1 |
@@ -74,28 +77,28 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 
 | # | Requirement | From | Status |
 |---|---|---|---|
-| V1 | Lots of errors and alerts, and a proper feedback structure ("more the merrier") | A, P2 | Some input checks and error boxes exist |
+| V1 | Lots of errors and alerts, and a proper feedback structure ("more the merrier") | A, P2 | Structure done: the engine returns messages, the GUI shows them. Errors for invalid settings, no slack, non-convergence, unreadable files, internal errors. Input validation still to do |
 | V2 | Error when an input voltage magnitude isn't appropriate | A | Not started |
 | V3 | Alert on references to buses that don't exist | A | Not started |
-| V4 | A messages screen | P4, P7 | Not started |
-| V5 | Warnings for multiple slacks, a disconnected network and unconnected buses | P1, P2, P6 | Not started |
+| V4 | A messages screen | P4, P7 | **Done** (Messages panel) |
+| V5 | Warnings for multiple slacks, a disconnected network and unconnected buses | P1, P2, P6 | Not started. Voltage-violation warnings are done |
 
 ### 2.5 Results and visualisation
 
 | # | Requirement | From | Status |
 |---|---|---|---|
-| R1 | Colour-coded voltage limit violations (red) with an alarm, and a filter for them | A, P1, P2 | Not started |
-| R2 | Label violations as overvoltage or undervoltage | P7 | Not started |
-| R3 | Where do the voltage limits come from? | P2 | Decision needed (§4.5) |
-| R4 | Status line at the bottom left: CONVERGED in green or NOT CONVERGED in red, plus iterations, time and max mismatch | P1, P4 | Converged flag and iteration count shown; no colours, time or fixed position |
-| R5 | Lowest and highest \|V\| | P4 | Not started |
-| R6 | Mismatch at each iteration (a convergence graph is optional) | P1 | The solver already returns the mismatch history |
-| R7 | \|V\| and angle profile plots | P1 | Not started |
-| R8 | Hover over a point on the profile plot to read that bus's values | P5 | Not started |
-| R9 | Profile plots stay blank when the solution doesn't converge | P4 | Not started |
-| R10 | Plots can be saved or exported for the presentation | P5 | Not started |
+| R1 | Colour-coded voltage limit violations (red) with an alarm, and a filter for them | A, P1, P2 | **Done**: red cells, red alarm in the status line, "Show violations only" |
+| R2 | Label violations as overvoltage or undervoltage | P7 | **Done** |
+| R3 | Where do the voltage limits come from? | P2 | **Done** (§4.5) |
+| R4 | Status line at the bottom left: CONVERGED in green or NOT CONVERGED in red, plus iterations, time and max mismatch | P1, P4 | **Done** |
+| R5 | Lowest and highest \|V\| | P4 | **Done** (Summary tab) |
+| R6 | Mismatch at each iteration (a convergence graph is optional) | P1 | **Done** as numbers (Convergence tab); no graph |
+| R7 | \|V\| and angle profile plots | P1 | **Done** (Profiles tab, with the limits and violations marked) |
+| R8 | Hover over a point on the profile plot to read that bus's values | P5 | **Done** |
+| R9 | Profile plots stay blank when the solution doesn't converge | P4 | **Done** (bus table too) |
+| R10 | Plots can be saved or exported for the presentation | P5 | **Done**: PNG, PDF or SVG at 200 dpi |
 | R11 | Branch loading, transformers included | P2 | Not started (no line flows yet) |
-| R12 | Layout works full screen, half screen, etc. | P7 | Check |
+| R12 | Layout works full screen, half screen, etc. | P7 | Splitters resize; checked at half-screen width |
 
 ### 2.6 Data and reports
 
@@ -127,7 +130,7 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 - Visuals matter, and plots you can export will help. (P5, D7)
 - For anything you didn't implement, say "I didn't", not "I don't know". (D7)
 
-## 4. Decisions to make before coding (my recommendations)
+## 4. Decisions and recommendations
 
 ### 4.1 Bus types: derive them from the elements, with overrides
 Keep the physical elements (ExternalGrid, Generator, Load) separate from the bus types (slack, PV, PQ), and work out the types again on every run:
@@ -137,14 +140,15 @@ Keep the physical elements (ExternalGrid, Generator, Load) separate from the bus
 
 This handles several notes at once. Untick a generator and its bus is PQ on the next run, with no special code (E6). The input tables show elements and the results show the bus type actually used, which settles the naming question (E8).
 
-### 4.2 Taking a bus out of service vs. deleting it
-- **Out of service:** the bus and everything attached to it are de-energised, like a substation going out. The attached elements keep their own in-service flags, so ticking the bus back on restores them as they were.
-- **Delete:** ask for confirmation, list the attached elements, then delete them together with the bus. The alternative is to refuse the delete while anything is still attached.
+### 4.2 Taking a bus out of service vs. deleting it (decided 14 Dec)
+- **Out of service:** the bus and everything attached to it are de-energised, like a substation going out. The attached elements keep their own in-service flags and are shown as "de-energised" in the results, so ticking the bus back on restores them as they were.
+- **Delete:** ask for confirmation, list the attached elements, then delete them together with the bus.
+- Why: every program de-energises the attached elements. PSS/E refuses to solve with an in-service branch at a disconnected (type 4) bus. PowerFactory shows elements on a dead part of the network as "unsupplied" without switching them out, and SKM leaves the in-service attributes unchanged.
 
 ### 4.3 Islands
 Find the islands from the in-service branches (`scipy.sparse.csgraph.connected_components`). Then:
 - An island with a slack gets solved.
-- An island with a generator but no slack gets a warning. Choose between promoting its largest generator to slack and leaving the island unsolved.
+- An island with a generator but no slack (decided 14 Dec) is **not solved by default**, and a warning names its buses and generators. The fix is to make one of its buses the slack with the bus-type override (T1). An optional checkbox, "Pick a slack automatically in islands without one", off by default, promotes the largest generator and logs which one it chose. This follows PSS/E (refuses: "use activity TREE") by default and PowerWorld (picks the largest generator) as the option. PowerFactory needs a reference in each isolated area.
 - An island with no source is shown as de-energised, with a warning.
 
 All the islands that have a slack can be solved in one Newton–Raphson run. The Jacobian is block diagonal, so the sparse solver handles them together.
@@ -152,11 +156,11 @@ All the islands that have a slack can be solved in one Newton–Raphson run. The
 ### 4.4 Several slacks in one island
 Each slack holds its own |V| and angle, so they all act as references, and the network decides how the power splits between them. Show a warning but allow the run. Distributed slack, where participation factors share the imbalance, could be a later extra.
 
-### 4.5 Voltage limits
-Check whether the case data format has per-bus limits. If it doesn't, default to 0.95–1.05 pu and make it editable.
+### 4.5 Voltage limits (decided and done 14 Dec)
+Each bus uses `min_vm_pu` / `max_vm_pu` from the Node table (0.94–1.06 pu in all five cases), or 0.95–1.05 pu where a case has none. "Voltage limits: Manual" in the solver box applies one pair to every bus. The reference solutions already violate the case limits: IEEE14 3 over, IEEE30 2 over, IEEE57 39 under, IEEE300 4 over and 26 under; the tool finds exactly these.
 
 ### 4.6 Q limits
-A PV bus that goes beyond Qmax or Qmin becomes PQ, with Q fixed at that limit. It goes back to PV if its voltage passes the setpoint again: at Qmax when V > V_set, at Qmin when V < V_set. Log every switch in the messages panel. Check that the generator data has the Q limits.
+A PV bus that goes beyond Qmax or Qmin becomes PQ, with Q fixed at that limit. It goes back to PV if its voltage passes the setpoint again: at Qmax when V > V_set, at Qmin when V < V_set. Log every switch in the messages panel. The Generator and ExternalGrid tables have `min_q_mvar` and `max_q_mvar`.
 
 ### 4.7 How editing works (updated for Qt)
 Qt tables can be edited directly in the cell, so values are edited in the table and in-service is a checkbox column. Adding a new element still uses a small dialog, so the required fields and bus references can be checked before the row is created.
@@ -176,12 +180,13 @@ Time the Ybus build, the Jacobian build and the linear solve separately on IEEE3
 | 11–13 Dec | Agree the interface. Timing, then sparse Ybus, Jacobian and `spsolve`, IEEE300 benchmark, default tolerance 1e-6 pu (S1–S4) | Main window that loads cases and runs the current solver, matching what the Tkinter GUI does now |
 | 14–17 Dec | Bus-type model, slack selection, islands, several slacks or none (T1–T7, E5–E7). Then Q limits (S5) | Status line, messages panel, results tables with coloured cells and a filter, min/max \|V\|, profile plots with hover and save, blank when it doesn't converge (R1–R10, R12) |
 | 18–21 Dec | Branch flows and loading (R11). Validation checks, with Claude supplying the skeleton (V1–V5, E10) | In-service checkboxes, editing in the table, add/delete with the cascade rules, bus-type overrides, clear element vs. bus-type labels (E1–E9). Save the case as JSON, export a report (D1–D3) |
-| 22–24 Dec | Extras: fast decoupled method, N−1 sweep, load scaling, IEEE31 distribution analyses, zone analysis if it's defined by then | GUI for the extras, what-if comparison view, plot export for the presentation |
+| 22–24 Dec | Extras: N−1 sweep, load scaling, IEEE31 distribution analyses, zone analysis if it's defined by then | GUI for the extras, what-if comparison view, plot export for the presentation |
 | 25 Dec | **Feature freeze.** Build the .exe, test from a fresh clone, rehearse | — |
 | 26 Dec | Final demo | — |
 
+**Progress on 14 Dec:** the GUI track has done its 11–13 Dec and 14–17 Dec items. On the engine track, `engine.py` (the interface) and the 1e-6 pu default are in; timing inside `newton_raphson` and the sparse solver haven't started.
+
 ### Ideas that aren't in the notes (Claude's, for the final demo)
-- A second solution method (fast decoupled) to show the performance vs. accuracy trade-off on the large case. Your Exp 2 lab already compared NR and FDLF on a 300-bus system.
 - What-if comparison: solve, change something, solve again, and see the two results side by side.
 - An N−1 sweep: take each line out in turn and list the violations it causes. This fits "situational awareness".
 - Load scaling, to see how far the case can be pushed.
@@ -191,10 +196,9 @@ Time the Ybus build, the Jacobian build and the linear solve separately on IEEE3
 - P3 "Load angle setting?": the meaning isn't clear.
 - P1's last bullet is cut off. It's read here as a list of test scenarios.
 - P7 "the flat start issue": it's not clear what the issue was.
-- Does the case data include voltage limits and generator Q limits? Check the data format document.
 - The zone analysis waits on the professor and the assistant.
 
 ## 7. Reminders
 
 - Add the distribution network analyses done with Somayyeh Hoca (IEEE31 graphs) before the final demo.
-- GenAI policy: you write the power-system code, and Claude explains it and supplies the plumbing. The GUI is now written by Claude, so the AI Usage Statement in the README should say so.
+- GenAI policy: you write the power-system code, and Claude explains it and supplies the plumbing. The GUI is now written by Claude, so the AI Usage Statement in the README should say so. Neither README has one yet.

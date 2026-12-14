@@ -225,3 +225,4 @@ __marimo__/
 # Instructor-only source of the data format document (not shared with students)
 data_format_md/
 data_format_md.zip
+/Claude outputs

@@ -20,7 +20,7 @@ If Windows shows "Windows protected your PC", choose **More info → Run anyway*
 ### From the source code
 Requirements:
 - Python 3.11 or higher
-- the packages in `requirements.txt`: `numpy`, `pandas`, `PySide6`
+- the packages in `requirements.txt`: `numpy`, `pandas`, `PySide6`, `matplotlib`
 
 From the `code` folder:
 ```
@@ -37,11 +37,13 @@ python main.py
 3. **Newton-Raphson Solver:**
    - **Tolerance (pu)** is the convergence limit for the largest power mismatch. The default is 1e-6 pu.
    - **Max iterations** is the iteration limit.
-4. **Run power flow** (or F5) solves the case. The **Results** box has three tabs:
-   - **Summary:** status, iterations, max mismatch, solution time (in total and by stage), total P and Q losses, and the lowest and highest |V|
-   - **Buses:** the type, |V| and angle of every bus
+   - **Voltage limits (pu):** *From case* uses each bus's `min_vm_pu` and `max_vm_pu` from the case file (0.95–1.05 pu where the case has none). *Manual* applies the two values on the right to every bus.
+4. **Run power flow** (or F5) solves the case. The **Results** box has four tabs:
+   - **Summary:** status, iterations, max mismatch, solution time (in total and by stage), total P and Q losses, the lowest and highest |V|, and the number of voltage violations
+   - **Buses:** the type, |V|, angle and voltage limits of every bus. A bus outside its limits has its |V| and status (Overvoltage or Undervoltage) in red. *Show violations only* hides the other buses.
+   - **Profiles:** |V| (with the limits) and angle plotted against the buses. Hover over a bus to read its values. The toolbar zooms, pans and saves the plot as PNG, PDF or SVG.
    - **Convergence:** the largest mismatch at each iteration
-5. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time.
+5. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations.
 6. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
 
 ## Files in `code`
@@ -52,11 +54,12 @@ python main.py
 | `network.py` | `bus_index`, `build_branch_ybus`, `shunt_admittances`, `build_ybus`: network model and bus admittance matrix. `bus_data`: bus types, specified P and Q, starting voltages |
 | `solver.py` | `power_injections`, `mismatch`, `jacobian`, `newton_raphson`: the polar Newton–Raphson solver |
 | `results.py` | `total_losses`, `bus_table`: post-processing of the solution |
-| `engine.py` | `run_power_flow(tables, settings)`: the one call between the calculation modules and the user interface. Returns a `PowerFlowResult` with the results, stage timings and messages |
+| `engine.py` | `run_power_flow(tables, settings)`: the one call between the calculation modules and the user interface. Returns a `PowerFlowResult` with the results, stage timings, voltage-limit check and messages |
 | `main.py` | Starts the program |
 | `ui/main_window.py` | Main window (PySide6) |
 | `ui/table_model.py` | Shows a DataFrame in a sortable, copyable table |
 | `ui/messages_panel.py` | Messages panel |
+| `ui/plots.py` | \|V\| and angle profile plots |
 | `gui.py` | Old Tkinter user interface, to be removed once the PySide6 one is tested |
 
 The calculation modules do not depend on the user interface. The user interface calls only `engine.run_power_flow`; the engine decides what the messages say and the user interface displays them.
