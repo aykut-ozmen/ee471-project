@@ -1,3 +1,4 @@
+from time import perf_counter
 import numpy as np
 
 
@@ -69,7 +70,8 @@ def jacobian(Ybus, V_mag, V_ang, P_calc, Q_calc, non_slack, pq):
 def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_iter=20):
     """Polar Newton-Raphson load flow.
 
-    Returns V_mag, V_ang (rad), iterations used, converged flag, mismatch history.
+    Returns V_mag, V_ang (rad), iterations used, converged flag, mismatch history,
+    and the time (s) spent in each part, summed over all iterations.
     """
     non_slack = [k for k, t in enumerate(bus_type) if t != "slack"]
     pq = [k for k, t in enumerate(bus_type) if t == "pq"]
@@ -77,25 +79,33 @@ def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_i
     V_mag = V_mag.copy()
     V_ang = V_ang.copy()
     history = []
+    timings = {"NR mismatch": 0.0, "NR Jacobian": 0.0, "NR linear solve": 0.0}
 
     for it in range(max_iter + 1):
+        t = perf_counter()
         P_calc, Q_calc = power_injections(Ybus, V_mag, V_ang)
         mis = mismatch(P_spec, Q_spec, P_calc, Q_calc, non_slack, pq)
+        timings["NR mismatch"] += perf_counter() - t
         history.append(np.abs(mis).max())
 
         if history[-1] < tol:
-            return V_mag, V_ang, it, True, history
+            return V_mag, V_ang, it, True, history, timings
         if it == max_iter:
             break
 
+        t = perf_counter()
         J = jacobian(Ybus, V_mag, V_ang, P_calc, Q_calc, non_slack, pq)
+        timings["NR Jacobian"] += perf_counter() - t
+
+        t = perf_counter()
         dx = np.linalg.solve(J, mis)
+        timings["NR linear solve"] += perf_counter() - t
         # The first len(non_slack) entries of dx are added to the angles of
         # the non_slack buses, and the rest to the magnitudes of the pq buses
         V_ang[non_slack] += dx[:len(non_slack)]
         V_mag[pq] += dx[len(non_slack):]
 
-    return V_mag, V_ang, max_iter, False, history
+    return V_mag, V_ang, max_iter, False, history, timings
 
 
 if __name__ == "__main__":
@@ -109,7 +119,7 @@ if __name__ == "__main__":
         Ybus, Y_branch = build_ybus(tables, idx)
         bus_type, P_spec, Q_spec, V_mag, V_ang = bus_data(tables, idx)
 
-        V_mag, V_ang, iters, converged, history = newton_raphson(
+        V_mag, V_ang, iters, converged, history, timings = newton_raphson(
             Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang)
 
         err_vm = 0.0
@@ -121,5 +131,6 @@ if __name__ == "__main__":
 
         print(f"{case}: converged={converged} in {iters} iterations, "
               f"max |V| error {err_vm:.1e} pu, max angle error {err_va:.1e} deg")
+        print("  " + ", ".join(f"{part} {sec * 1000:.1f} ms" for part, sec in timings.items()))
         if case == "ieee14":
             print("  mismatch per iteration:", [f"{m:.1e}" for m in history])

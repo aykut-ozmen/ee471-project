@@ -202,10 +202,12 @@ def run_power_flow(tables, settings=None):
 
     # 3. Solve
     t = perf_counter()
-    V_mag, V_ang, iters, converged, history = newton_raphson(
+    V_mag, V_ang, iters, converged, history, nr_timings = newton_raphson(
         Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang,
         tol=settings.tol_pu, max_iter=settings.max_iter)
     result.timings_s["solve"] = perf_counter() - t
+    # the parts of "solve", summed over all iterations: NR mismatch, NR Jacobian, NR linear solve
+    result.timings_s.update(nr_timings)
 
     result.converged = bool(converged)
     result.iterations = int(iters)

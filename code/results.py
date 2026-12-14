@@ -31,7 +31,7 @@ if __name__ == "__main__":
         idx = bus_index(tables)
         Ybus, Y_branch = build_ybus(tables, idx)
         bus_type, P_spec, Q_spec, V_mag, V_ang = bus_data(tables, idx)
-        V_mag, V_ang, iters, converged, history = newton_raphson(
+        V_mag, V_ang, iters, converged, history, _ = newton_raphson(
             Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang)
 
         base_mva = tables["Network"]["base_mva"][0]
