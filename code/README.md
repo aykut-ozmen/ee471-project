@@ -1,4 +1,4 @@
-# Power Flow Analysis
+# PowerFlow IQ
 
 EE471 Power System Analysis I, 2026–2027 Fall term project.
 
@@ -13,7 +13,9 @@ For every case it reports:
 ## Running the program
 
 ### Windows executable
-Double-click `release/PowerFlow.exe`. Python is not needed. The first start takes a few seconds while the program unpacks itself.
+`release/PowerFlowFirstReview.exe` is the build shown at the first review (8 Dec), with the old Tkinter interface. The current version runs from the source code (below) until the final executable, `release/PowerFlowIQ.exe`, is built.
+
+Double-click the `.exe`. Python is not needed. The first start takes a few seconds while the program unpacks itself.
 
 If Windows shows "Windows protected your PC", choose **More info → Run anyway**.
 
@@ -34,12 +36,15 @@ python main.py
 ## Using the program
 1. **File → Open case** (Ctrl+O) opens a case file, for example `cases/json/ieee14.json`. A JSON file can also be dropped on the window.
 2. **Case data** shows the input tables, one tab per table (Node, ExternalGrid, Generator, Load, Shunt, Line, Transformer). Click a column header to sort. Ctrl+C copies the selected cells, ready to paste into Excel.
+   - **Editing:** double-click a cell (or start typing) to change it. Numbers are checked. Bus references (`node`, `from_node`, `hv_node`, ...) are picked from a list of the existing buses. Grey columns can't be edited: ids, bus names (other tables refer to them) and Node's `bus_type` and `node_type` (the solver works the bus types out from the elements).
+   - **In service:** tick or untick the checkbox of a bus, line or transformer. Lines and transformers out of service are left out of Ybus. Buses out of service are not handled by the engine yet; the Messages panel warns about them.
+   - Every change is logged in Messages, the window title gets a `*`, and an orange **OUT OF DATE** badge shows that the results no longer match the case until you run it again. Edits are not saved to the file yet.
 3. **Newton-Raphson Solver:**
    - **Tolerance (pu)** is the convergence limit for the largest power mismatch. The default is 1e-6 pu.
    - **Max iterations** is the iteration limit.
    - **Voltage limits (pu):** *From case* uses each bus's `min_vm_pu` and `max_vm_pu` from the case file (0.95–1.05 pu where the case has none). *Manual* applies the two values on the right to every bus.
 4. **Run power flow** (or F5) solves the case. The **Results** box has four tabs:
-   - **Summary:** status, iterations, max mismatch, solution time (in total and by stage), total P and Q losses, the lowest and highest |V|, and the number of voltage violations
+   - **Summary:** tiles with the status, iterations, max mismatch, solution time, total P and Q losses, the lowest and highest |V|, and the number of voltage violations
    - **Buses:** the type, |V|, angle and voltage limits of every bus. A bus outside its limits has its |V| and status (Overvoltage or Undervoltage) in red. *Show violations only* hides the other buses.
    - **Profiles:** |V| (with the limits) and angle plotted against the buses. Hover over a bus to read its values. The toolbar zooms, pans and saves the plot as PNG, PDF or SVG.
    - **Convergence:** the largest mismatch at each iteration
@@ -57,10 +62,11 @@ python main.py
 | `engine.py` | `run_power_flow(tables, settings)`: the one call between the calculation modules and the user interface. Returns a `PowerFlowResult` with the results, stage timings, voltage-limit check and messages |
 | `main.py` | Starts the program |
 | `ui/main_window.py` | Main window (PySide6) |
-| `ui/table_model.py` | Shows a DataFrame in a sortable, copyable table |
+| `ui/table_model.py` | Shows a DataFrame in a sortable, copyable, editable table |
 | `ui/messages_panel.py` | Messages panel |
 | `ui/plots.py` | \|V\| and angle profile plots |
-| `gui.py` | Old Tkinter user interface, to be removed once the PySide6 one is tested |
+| `ui/summary.py` | Summary tab (the tiles) |
+| `ui/theme.py` | Colours and stylesheet of the whole program |
 
 The calculation modules do not depend on the user interface. The user interface calls only `engine.run_power_flow`; the engine decides what the messages say and the user interface displays them.
 
@@ -113,7 +119,7 @@ All five provided cases were solved from a flat start with tolerance 1e-8 pu.
 From the `code` folder, with the virtual environment active:
 ```
 pip install pyinstaller
-pyinstaller --onefile --windowed --name PowerFlowAnalysis main.py
+pyinstaller --onefile --windowed --name PowerFlowIQ main.py
 ```
 The executable is created in `code/dist`. Copy it to `release/`, because `dist/` is excluded from the repository.
 

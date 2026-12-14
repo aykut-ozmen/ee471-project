@@ -16,22 +16,32 @@ from case_io import load_case
 from engine import DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Settings, plural, run_power_flow
 from ui.messages_panel import MessagesPanel
 from ui.plots import ProfilePlots
+from ui.summary import SummaryPanel
 from ui.table_model import DataFrameModel, DataFrameView
+from ui.theme import BAD, GOOD, WARN
 
 INPUT_TABLES = ["Node", "ExternalGrid", "Generator", "Load", "Shunt", "Line", "Transformer"]
+
+# Columns that cannot be edited: ids; bus names (other tables refer to them);
+# Node's bus_type and node_type (the solver works the bus types out from the elements).
+READ_ONLY_COLUMNS = {"id"}
+READ_ONLY_BY_TABLE = {"Node": {"name", "bus_type", "node_type"}}
+BUS_REFERENCE_COLUMNS = ["node", "from_node", "to_node", "hv_node", "lv_node"]
 BUS_TYPE_TEXT = {"slack": "Slack", "pv": "PV", "pq": "PQ"}
 STATUS_TEXT = {"over": "Overvoltage", "under": "Undervoltage", "ok": ""}
 VIOLATION_BACKGROUND = QColor("#ffcdd2")   # light red behind |V| and status of a violating bus
 
 BADGE_STYLE = "QLabel {{ background: {bg}; color: white; font-weight: bold; padding: 2px 10px; border-radius: 3px; }}"
 BADGE_COLOURS = {
-    "NO RESULTS": "#757575",
+    "NO RESULTS": "#7b8491",
     "RUNNING…": "#1565c0",
-    "CONVERGED": "#2e7d32",
-    "NOT CONVERGED": "#c62828",
-    "NOT SOLVED": "#c62828",
-    "VIOLATIONS": "#c62828",
+    "CONVERGED": GOOD,
+    "NOT CONVERGED": BAD,
+    "NOT SOLVED": BAD,
+    "VIOLATIONS": BAD,
+    "OUT OF DATE": WARN,
 }
+STATUS_WORDS = {"CONVERGED": "Converged", "NOT CONVERGED": "Not converged", "NOT SOLVED": "Not solved"}
 INVALID_FIELD_STYLE = "QLineEdit { border: 2px solid #c62828; }"
 
 
@@ -59,10 +69,11 @@ class MainWindow(QMainWindow):
         self.case_path = None
         self.result = None        # the last PowerFlowResult
         self.worker = None
+        self.modified = False          # the case was edited since it was opened
         self._pending_dialog = None   # error dialog to show once a run has finished
         self.store = QSettings()  # remembers window size and last folder between sessions
 
-        self.setWindowTitle("Power Flow Analysis")
+        self.setWindowTitle("PowerFlow IQ")
         self.setAcceptDrops(True)
 
         self._build_actions()
@@ -122,15 +133,27 @@ class MainWindow(QMainWindow):
 
         self.case_tabs = QTabWidget()
         self.input_models = {}
+        bus_names = lambda: list(self.tables["Node"]["name"])
         for name in INPUT_TABLES:
-            model = DataFrameModel()
+            read_only = READ_ONLY_COLUMNS | READ_ONLY_BY_TABLE.get(name, set())
+            model = DataFrameModel(
+                editable=lambda column, read_only=read_only: column not in read_only,
+                choices={**{c: bus_names for c in BUS_REFERENCE_COLUMNS}, "tap_side": lambda: ["hv", "lv"]},
+            )
+            model.edited.connect(lambda row, column, old, new, table=name:
+                                 self._on_edit(table, row, column, old, new))
+            model.edit_rejected.connect(lambda reason, table=name:
+                                        self.messages.add("error", f"{table}: {reason}"))
             self.input_models[name] = model
-            self.case_tabs.addTab(DataFrameView(model), name)
+            self.case_tabs.addTab(DataFrameView(model, front_columns=["name", "in_service"]), name)
 
         placeholder = QLabel("Open a case with File → Open case (Ctrl+O),\n"
                              "or drop a JSON case file on this window.")
         placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        placeholder.setStyleSheet("color: #757575;")
+        placeholder.setObjectName("muted")
+
+        hint = QLabel("Double-click a cell to edit it. Grey columns can't be edited.")
+        hint.setObjectName("muted")
 
         self.case_stack = QStackedWidget()
         self.case_stack.addWidget(placeholder)     # page 0: nothing open
@@ -138,6 +161,7 @@ class MainWindow(QMainWindow):
 
         layout = QVBoxLayout(box)
         layout.addWidget(self.case_stack)
+        layout.addWidget(hint)
         return box
 
     def _build_right_side(self):
@@ -160,6 +184,7 @@ class MainWindow(QMainWindow):
         form.addRow("Tolerance (pu)", self.tol_edit)
 
         self.iter_spin = QSpinBox()
+        self.iter_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)   # type, or use the arrow keys
         self.iter_spin.setRange(1, 1000)
         self.iter_spin.setValue(defaults.max_iter)
         form.addRow("Max iterations", self.iter_spin)
@@ -174,20 +199,25 @@ class MainWindow(QMainWindow):
         self.vmin_spin = QDoubleSpinBox()
         self.vmax_spin = QDoubleSpinBox()
         for spin, value in [(self.vmin_spin, DEFAULT_VMIN_PU), (self.vmax_spin, DEFAULT_VMAX_PU)]:
+            spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
             spin.setRange(0.5, 1.5)
             spin.setDecimals(3)
             spin.setSingleStep(0.01)
             spin.setValue(value)
             spin.setEnabled(False)
         self.limits_combo.currentTextChanged.connect(self._limits_mode_changed)
+        for spin in (self.vmin_spin, self.vmax_spin):
+            spin.setFixedWidth(70)
         limits_row = QHBoxLayout()
         limits_row.addWidget(self.limits_combo)
         limits_row.addWidget(self.vmin_spin)
         limits_row.addWidget(QLabel("–"))
         limits_row.addWidget(self.vmax_spin)
+        limits_row.addStretch()
         form.addRow("Voltage limits (pu)", limits_row)
 
         self.run_button = QPushButton("Run power flow (F5)")
+        self.run_button.setObjectName("primary")
         self.run_button.clicked.connect(self.run_power_flow)
         form.addRow(self.run_button)
         return box
@@ -197,29 +227,14 @@ class MainWindow(QMainWindow):
         self.result_tabs = QTabWidget()
 
         # Summary
-        summary = QWidget()
-        form = QFormLayout(summary)
-        self.summary_labels = {}
-        for key, text in [
-            ("case", "Case"), ("status", "Status"),
-            ("iterations", "Iterations"), ("mismatch", "Max mismatch"),
-            ("time", "Solution time"), ("stages", "  by stage"),
-            ("p_loss", "Total P losses"), ("q_loss", "Total Q losses"),
-            ("v_min", "Lowest |V|"), ("v_max", "Highest |V|"),
-            ("limits", "Voltage limits"), ("violations", "Violations"),
-        ]:
-            label = QLabel()
-            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            label.setWordWrap(True)
-            self.summary_labels[key] = label
-            form.addRow(text, label)
-        self.result_tabs.addTab(summary, "Summary")
+        self.summary = SummaryPanel()
+        self.result_tabs.addTab(self.summary, "Summary")
 
         # Buses, with a filter for voltage violations
         self.bus_results = None     # full bus table of the last run; the model may show a filtered part
         self.bus_model = DataFrameModel(
-            headers={"bus": "Bus", "type": "Type", "vm_pu": "|V| (pu)", "va_degree": "Angle (deg)",
-                     "vmin_pu": "Vmin (pu)", "vmax_pu": "Vmax (pu)", "status": "Status"},
+            headers={"bus": "Bus", "type": "Type", "vm_pu": "|V| (pu)", "va_degree": "Angle (°)",
+                     "vmin_pu": "Vmin", "vmax_pu": "Vmax", "status": "Status"},
             formats={"vm_pu": "{:.4f}", "va_degree": "{:.4f}", "vmin_pu": "{:.3f}", "vmax_pu": "{:.3f}"},
             background=self._bus_background,
         )
@@ -253,11 +268,16 @@ class MainWindow(QMainWindow):
         self.alarm_badge = QLabel()               # shown only when there are voltage violations
         self.alarm_badge.setStyleSheet(BADGE_STYLE.format(bg=BADGE_COLOURS["VIOLATIONS"]))
         self.alarm_badge.hide()
+        self.stale_badge = QLabel("OUT OF DATE")   # shown when the case changed after the last run
+        self.stale_badge.setStyleSheet(BADGE_STYLE.format(bg=BADGE_COLOURS["OUT OF DATE"]))
+        self.stale_badge.setToolTip("The case was edited after this run. Press F5 to run it again.")
+        self.stale_badge.hide()
         self.case_label = QLabel("No case open")
         bar = self.statusBar()
         bar.addWidget(self.status_badge)          # left side
         bar.addWidget(self.status_detail)
         bar.addWidget(self.alarm_badge)
+        bar.addWidget(self.stale_badge)
         bar.addPermanentWidget(self.case_label)   # right side
 
     def _set_badge(self, text, detail=""):
@@ -295,6 +315,7 @@ class MainWindow(QMainWindow):
 
         self.tables = tables
         self.case_path = path
+        self.modified = False
         self.store.setValue("last_folder", str(path.parent))
 
         for name in INPUT_TABLES:
@@ -304,7 +325,7 @@ class MainWindow(QMainWindow):
 
         case_name = str(tables["Network"]["name"][0])
         n_buses = len(tables["Node"])
-        self.setWindowTitle(f"Power Flow Analysis – {case_name}")
+        self._update_title()
         self.case_label.setText(f"{case_name} · {n_buses} buses · {path.name}")
         self.messages.add("info", f"Opened {path.name}: {case_name}, {n_buses} buses, "
                                   f"{len(tables['Line'])} lines, {len(tables['Transformer'])} transformers.")
@@ -362,6 +383,11 @@ class MainWindow(QMainWindow):
         if settings is None:
             return
 
+        off = self.tables["Node"].loc[~self.tables["Node"]["in_service"].astype(bool), "name"]
+        if len(off):
+            self.messages.add("warning", f"{', '.join(off)} out of service, but the engine doesn't handle "
+                                         f"buses out of service yet, so they are solved as in service.")
+
         # The worker gets its own copy, so the tables can be edited while it runs.
         tables = {name: df.copy() for name, df in self.tables.items()}
         self.worker = PowerFlowWorker(tables, settings, self)
@@ -376,7 +402,6 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def _on_result(self, result):
-        self.result = result
         self.messages.add_messages(result.messages)
         self.show_result(result)
         errors = [m.text for m in result.messages if m.level == "error"]
@@ -385,6 +410,10 @@ class MainWindow(QMainWindow):
 
     def _on_crash(self, trace):
         last_line = trace.strip().splitlines()[-1]
+        if "Singular matrix" in last_line:
+            # Until the engine detects islands, a bus cut off from the rest makes the Jacobian singular.
+            last_line = ("The Jacobian is singular. Most likely a bus or a group of buses is cut off "
+                         "from the network (an island), which the engine doesn't handle yet.")
         self.messages.add("error", f"Internal error: {last_line}")
         self.show_result(None)
         self._set_badge("NOT SOLVED", "internal error, see Messages")
@@ -401,7 +430,7 @@ class MainWindow(QMainWindow):
         if dialog is not None:
             kind, text, details = dialog
             icon = QMessageBox.Icon.Critical if kind == "critical" else QMessageBox.Icon.Warning
-            box = QMessageBox(icon, "Power flow", text, parent=self)
+            box = QMessageBox(icon, "PowerFlow IQ", text, parent=self)
             if details:
                 box.setDetailedText(details)
             box.exec()
@@ -409,16 +438,15 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ results
     def show_result(self, result):
         """Fill the results box and the status line. None clears them."""
-        labels = self.summary_labels
-        for label in labels.values():
-            label.setText("–")
-            label.setStyleSheet("")
+        self.result = result
         self.alarm_badge.hide()
+        self.stale_badge.hide()
         self.bus_results = None
         self._fill_bus_table()
         self.plots.show_result(result)     # clears itself unless the result converged
 
         if result is None:
+            self.summary.clear()
             self.convergence_model.set_dataframe(None)
             self._set_badge("NO RESULTS")
             return
@@ -429,19 +457,10 @@ class MainWindow(QMainWindow):
             status = "NOT CONVERGED"
         else:
             status = "NOT SOLVED"
+        self.summary.show_result(result, STATUS_WORDS[status], BADGE_COLOURS[status])
 
         time_ms = result.total_time_s * 1000
-        labels["case"].setText(result.case_name)
-        labels["status"].setText(status)
-        labels["status"].setStyleSheet(f"color: {BADGE_COLOURS[status]}; font-weight: bold;")
-        labels["time"].setText(f"{time_ms:.1f} ms")
-        labels["stages"].setText(", ".join(f"{stage} {t * 1000:.1f} ms"
-                                           for stage, t in result.timings_s.items()
-                                           if stage != "total"))
-
         if result.mismatch_history:
-            labels["iterations"].setText(str(result.iterations))
-            labels["mismatch"].setText(f"{result.max_mismatch_pu:.3e} pu")
             self.convergence_model.set_dataframe(pd.DataFrame({
                 "iteration": range(len(result.mismatch_history)),
                 "max_mismatch_pu": result.mismatch_history,
@@ -456,33 +475,43 @@ class MainWindow(QMainWindow):
         if not result.converged:
             return   # no bus results, losses or plots for a solution that did not converge
 
-        labels["p_loss"].setText(f"{result.p_loss_mw:.3f} MW")
-        labels["q_loss"].setText(f"{result.q_loss_mvar:.3f} MVAr")
-
         buses = result.bus_table()
         buses["type"] = buses["type"].map(BUS_TYPE_TEXT)
         buses["status"] = buses["status"].map(STATUS_TEXT)
-        lowest = buses.loc[buses["vm_pu"].idxmin()]
-        highest = buses.loc[buses["vm_pu"].idxmax()]
-        labels["v_min"].setText(f"{lowest.vm_pu:.4f} pu at {lowest.bus}")
-        labels["v_max"].setText(f"{highest.vm_pu:.4f} pu at {highest.bus}")
-
-        if result.limits_source == "manual":
-            labels["limits"].setText(f"manual, {result.vmin_pu[0]:.3f}–{result.vmax_pu[0]:.3f} pu for every bus")
-        else:
-            labels["limits"].setText("from the case, per bus")
         over, under = result.count_violations()
         if over or under:
-            labels["violations"].setText(f"{over} overvoltage, {under} undervoltage")
-            labels["violations"].setStyleSheet(f"color: {BADGE_COLOURS['VIOLATIONS']}; font-weight: bold;")
             self.alarm_badge.setText(f"⚠ {over + under} VOLTAGE VIOLATION{'S' if over + under > 1 else ''}")
             self.alarm_badge.show()
-        else:
-            labels["violations"].setText("none")
-            labels["violations"].setStyleSheet(f"color: {BADGE_COLOURS['CONVERGED']};")
 
         self.bus_results = buses
         self._fill_bus_table()
+
+    # ------------------------------------------------------------------ editing
+    def _on_edit(self, table, row, column, old, new):
+        """A cell of the case was changed: log it and mark the results as out of date."""
+        df = self.tables[table]
+        element = df.at[df.index[row], "name"] if "name" in df.columns else f"{table} row {row + 1}"
+        if column == "in_service":
+            state = "put back in service" if new else "taken out of service"
+            self.messages.add("info", f"{element} {state}.")
+            if table == "Node" and not new:
+                self.messages.add("warning", f"{element}: the engine doesn't handle buses out of "
+                                             f"service yet, so it will still be solved as in service.")
+        else:
+            self.messages.add("info", f"{element}: {column} changed from {old} to {new}.")
+
+        self.modified = True
+        self._update_title()
+        if self.result is not None:
+            self.stale_badge.show()
+
+    def _update_title(self):
+        if self.tables is None:
+            self.setWindowTitle("PowerFlow IQ")
+            return
+        name = str(self.tables["Network"]["name"][0])
+        star = " *" if self.modified else ""
+        self.setWindowTitle(f"PowerFlow IQ – {name}{star}")
 
     def _fill_bus_table(self):
         """Show all buses, or only the violating ones when the filter is ticked."""

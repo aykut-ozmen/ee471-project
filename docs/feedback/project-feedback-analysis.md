@@ -4,17 +4,20 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 
 **Section tags:** **A** is the feedback for me, **P1–P7** are the peer notes, and **D5 / D7** are the final-demo notes under Peer 5 and Peer 7. A point is credited to the professor only where the notes say so (P1 zone analysis, P7 flat start).
 
-**Status column:** checked against the repo on 14 Dec, after the PySide6 GUI, the engine interface (`engine.py`), voltage limits and profile plots went in.
+**Status column:** checked against the repo on 14 Dec, after the PySide6 GUI, the engine interface (`engine.py`), voltage limits, profile plots, the new theme and editing in the case tables went in.
 
 ## 0. Decisions so far (updated 14 Dec)
 
 - **Final demo: 26 Dec 2026.**
 - **GUI: move from Tkinter to PySide6 (Qt).** Claude writes the GUI code directly. The professor and the assistant weren't much interested in the GUI code itself. The power-system code is still written by me.
 - **Two parallel tracks:** I work on the engine while Claude builds the GUI (§5).
-- **Newton–Raphson only** (13 Dec). No second solution method.
+- **Newton–Raphson only** (13 Dec). No second solution method and no method choice in the GUI. The professor updated the requirement, so the "select a solution method" line in the project definition and the template README no longer applies.
 - **Bus out of service / delete** (14 Dec, §4.2): out of service de-energises the attached elements but leaves their own flags alone; delete asks first, then removes the bus and everything attached.
 - **Island with a generator but no slack** (14 Dec, §4.3): not solved by default, with a warning; optional checkbox to pick a slack automatically.
 - **Voltage limits** (14 Dec, §4.5): from the case file, 0.95–1.05 pu where missing, plus a manual override. Done.
+- **Transmission systems only** (14 Dec): IEEE33 isn't added as a test case. From the IEEE33 study: the sensitivity matrix comes after the solver work, the what-if overlay and injection window are noted, bus grouping is for later (`claude/ieee33-study-for-power-flow-tool.md`).
+- **GUI look** (14 Dec): a clean light theme on Qt's Fusion style, the same on every PC.
+- **Name** (14 Dec): the program is **PowerFlow IQ** and the final executable `release/PowerFlowIQ.exe`. The first-review build stays as `release/PowerFlowFirstReview.exe`.
 
 ## 1. Themes that came up most
 
@@ -38,7 +41,7 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 | # | Requirement | From | Status |
 |---|---|---|---|
 | S1 | Sparse Ybus, Jacobian and linear solve | A, P1, P2, P4 | Not started (dense numpy) |
-| S2 | Show the solve time | A, P1 | **Done**: total and by stage (Summary tab, status line) |
+| S2 | Show the solve time | A, P1 | **Done**: total and by stage (Summary tab, status line). Since 14 Dec evening `timings_s` also has the parts of `"solve"`: `"NR mismatch"`, `"NR Jacobian"`, `"NR linear solve"`, summed over the iterations |
 | S3 | IEEE300 times from the notes: 354 ms with LU but no sparse library, 20 ms with one | P1, P4 | Reference target |
 | S4 | Default tolerance of 1e-6 pu | P1 | **Done** in the GUI and `engine.Settings` (`newton_raphson`'s own default is still 1e-8) |
 | S5 | Q limits: a PV bus that exceeds its limit becomes PQ, and may later switch back to PV | P1, P4 | Not started. The data has `min_q_mvar` / `max_q_mvar` for generators and external grids |
@@ -52,7 +55,7 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 | T1 | Change the slack bus, and make any bus the slack | P1, P3 | Not started |
 | T2 | Scenario: the network disconnected from the external grid | P1 | Not started |
 | T3 | Two or more slacks: allow the run, show a warning, and say which one is the reference (ENTSO-E given as an example) | P1, P2 | Not started |
-| T4 | Detect islands, require a slack in each, and solve disconnected networks with a warning | P1, P2, P3, P6, P7 | Not started |
+| T4 | Detect islands, require a slack in each, and solve disconnected networks with a warning | P1, P2, P3, P6, P7 | Not started. Until then, cutting a bus off (e.g. unticking both branches to IEEE14 Bus 8) gives a singular Jacobian; the GUI explains this in the error |
 | T5 | Slack ≠ external grid. Non-slack external grids default to PQ and can be switched to PV or slack (example: for Turkey, Syria acts as PQ and Europe as PV) | P3 | **Conflicts with current code**: every ExternalGrid becomes a slack |
 | T6 | Warn about buses left unconnected, and/or take them out of service | P6 | Not started |
 | T7 | Test scenarios: two slacks, a disconnected graph, no PV buses | P1 | — |
@@ -61,25 +64,25 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 
 | # | Requirement | From | Status |
 |---|---|---|---|
-| E1 | Add, delete, enable and disable elements | P2 | Add/edit dialog planned for first review (confirm); no delete |
-| E2 | In-service checkboxes for buses and lines (a line checkbox acts like a circuit breaker) | P4, P6, P7 | Ybus skips `in_service = false`; no checkbox in the GUI |
+| E1 | Add, delete, enable and disable elements | P2 | Enable/disable and editing in the table **done** in the GUI; add and delete not yet |
+| E2 | In-service checkboxes for buses and lines (a line checkbox acts like a circuit breaker) | P4, P6, P7 | **Done** in the GUI for buses, lines and transformers (the only tables with `in_service`). The engine skips lines and transformers out of service; buses out of service aren't handled yet, and the GUI warns about them |
 | E3 | When a bus goes out of service, what happens to its loads, generators and branches? Is the whole substation out? | P4, P6 | Decided (§4.2) |
 | E4 | When a bus is deleted, are its connected elements deleted too? | P4 | Decided (§4.2): yes, after asking |
 | E5 | Bus type can be changed (e.g. a dam that is running vs. one that isn't) | P6 | Not started |
 | E6 | Unticking a PV bus makes it PQ ("how though?") | P6 | Covered by §4.1 |
 | E7 | A physical generator can be added as a PQ bus | P3 | Covered by §4.1 |
-| E8 | Make it clear whether "Generator"/"Load" means the physical element or the PV/PQ bus, e.g. "Generator (PV buses)" | P3, P5 | Not started |
-| E9 | Edit in a pop-up or directly in the table? | P3 | Settled by the move to Qt (§4.7) |
-| E10 | Adding something that refers to buses that don't exist → alert | A | Not started |
+| E8 | Make it clear whether "Generator"/"Load" means the physical element or the PV/PQ bus, e.g. "Generator (PV buses)" | P3, P5 | Not started. Node's `bus_type` column is read-only in the GUI, since the solver doesn't use it |
+| E9 | Edit in a pop-up or directly in the table? | P3 | **Done**: edited directly in the table (§4.7) |
+| E10 | Adding something that refers to buses that don't exist → alert | A | Partly: when editing, bus references are picked from the existing buses. The add dialog will do the same |
 | E11 | "Load angle setting?" | P3 | Meaning unclear |
 
 ### 2.4 Validation, errors and messages
 
 | # | Requirement | From | Status |
 |---|---|---|---|
-| V1 | Lots of errors and alerts, and a proper feedback structure ("more the merrier") | A, P2 | Structure done: the engine returns messages, the GUI shows them. Errors for invalid settings, no slack, non-convergence, unreadable files, internal errors. Input validation still to do |
+| V1 | Lots of errors and alerts, and a proper feedback structure ("more the merrier") | A, P2 | Structure done: the engine returns messages, the GUI shows them. Errors for invalid settings, no slack, non-convergence, unreadable files, internal errors, and rejected edits (text in a number column, a bus that doesn't exist). Input validation still to do |
 | V2 | Error when an input voltage magnitude isn't appropriate | A | Not started |
-| V3 | Alert on references to buses that don't exist | A | Not started |
+| V3 | Alert on references to buses that don't exist | A | Partly: edits can't create one. A file opened with one still ends in an internal error (KeyError) |
 | V4 | A messages screen | P4, P7 | **Done** (Messages panel) |
 | V5 | Warnings for multiple slacks, a disconnected network and unconnected buses | P1, P2, P6 | Not started. Voltage-violation warnings are done |
 
@@ -90,11 +93,11 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 | R1 | Colour-coded voltage limit violations (red) with an alarm, and a filter for them | A, P1, P2 | **Done**: red cells, red alarm in the status line, "Show violations only" |
 | R2 | Label violations as overvoltage or undervoltage | P7 | **Done** |
 | R3 | Where do the voltage limits come from? | P2 | **Done** (§4.5) |
-| R4 | Status line at the bottom left: CONVERGED in green or NOT CONVERGED in red, plus iterations, time and max mismatch | P1, P4 | **Done** |
+| R4 | Status line at the bottom left: CONVERGED in green or NOT CONVERGED in red, plus iterations, time and max mismatch | P1, P4 | **Done**, plus an OUT OF DATE badge when the case is edited after a run |
 | R5 | Lowest and highest \|V\| | P4 | **Done** (Summary tab) |
 | R6 | Mismatch at each iteration (a convergence graph is optional) | P1 | **Done** as numbers (Convergence tab); no graph |
 | R7 | \|V\| and angle profile plots | P1 | **Done** (Profiles tab, with the limits and violations marked) |
-| R8 | Hover over a point on the profile plot to read that bus's values | P5 | **Done** |
+| R8 | Hover over a point on the profile plot to read that bus's values | P5 | **Done** (fast hover since 14 Dec evening) |
 | R9 | Profile plots stay blank when the solution doesn't converge | P4 | **Done** (bus table too) |
 | R10 | Plots can be saved or exported for the presentation | P5 | **Done**: PNG, PDF or SVG at 200 dpi |
 | R11 | Branch loading, transformers included | P2 | Not started (no line flows yet) |
@@ -105,7 +108,7 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 | # | Requirement | From | Status |
 |---|---|---|---|
 | D1 | Open JSON and Excel files (Excel isn't required) | P4 | JSON only |
-| D2 | Build a case in the GUI and export it as JSON or Excel | P3 | Not started |
+| D2 | Build a case in the GUI and export it as JSON or Excel | P3 | Not started. Edits aren't saved to a file yet |
 | D3 | Save a report | P4 | Not started |
 
 ### 2.7 Extra analyses
@@ -113,7 +116,7 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 | # | Item | From |
 |---|---|---|
 | X1 | Location/zone analysis: grouping buses using extra data. The professor and the assistant will look into it | P1 |
-| X2 | **Reminder:** add the distribution network analyses done with Somayyeh Hoca (the IEEE31 graphs) | P2 |
+| X2 | **Reminder:** bring over the methods from the IEEE 33-bus study done with Somayyeh Hoca, applied to the transmission cases (IEEE33 itself isn't a test case; see `claude/ieee33-study-for-power-flow-tool.md`) | P2 |
 | X3 | The tool is framed as a situational awareness tool | P5 |
 
 ## 3. Final demo: what the notes say
@@ -162,14 +165,16 @@ Each bus uses `min_vm_pu` / `max_vm_pu` from the Node table (0.94–1.06 pu in a
 ### 4.6 Q limits
 A PV bus that goes beyond Qmax or Qmin becomes PQ, with Q fixed at that limit. It goes back to PV if its voltage passes the setpoint again: at Qmax when V > V_set, at Qmin when V < V_set. Log every switch in the messages panel. The Generator and ExternalGrid tables have `min_q_mvar` and `max_q_mvar`.
 
-### 4.7 How editing works (updated for Qt)
-Qt tables can be edited directly in the cell, so values are edited in the table and in-service is a checkbox column. Adding a new element still uses a small dialog, so the required fields and bus references can be checked before the row is created.
+### 4.7 How editing works (updated for Qt; editing done 14 Dec)
+Values are edited directly in the table cells, and in-service is a checkbox column (shown next to the name). Numbers are checked, bus references are picked from a list of the existing buses, and ids, bus names and Node's `bus_type` / `node_type` are read-only. Adding a new element will use a small dialog, so the required fields and bus references can be checked before the row is created.
 
 ### 4.8 Excel
 It's optional. Do JSON export first and add Excel later through pandas.
 
 ### 4.9 Measure before switching to sparse
 Time the Ybus build, the Jacobian build and the linear solve separately on IEEE300 ("Try and see", P1). With the explicit textbook loops, building the Jacobian may cost more than solving it. A sparse, vectorised Jacobian still uses the same J1–J4 maths.
+
+**Measured 14 Dec** (dense code, IEEE300, 5 iterations, on Claude's machine): Ybus 4–9 ms, mismatch ~1 ms, **Jacobian 130–200 ms**, linear solve ~20 ms. The Jacobian loops are about 85% of the solve, and only 1.2% of Ybus is nonzero (1118 of 90,000). So the vectorised Jacobian built from Ybus's nonzeros comes first; `spsolve` alone saves about 20 ms.
 
 ## 5. Plan to 26 Dec: two parallel tracks
 
@@ -180,11 +185,11 @@ Time the Ybus build, the Jacobian build and the linear solve separately on IEEE3
 | 11–13 Dec | Agree the interface. Timing, then sparse Ybus, Jacobian and `spsolve`, IEEE300 benchmark, default tolerance 1e-6 pu (S1–S4) | Main window that loads cases and runs the current solver, matching what the Tkinter GUI does now |
 | 14–17 Dec | Bus-type model, slack selection, islands, several slacks or none (T1–T7, E5–E7). Then Q limits (S5) | Status line, messages panel, results tables with coloured cells and a filter, min/max \|V\|, profile plots with hover and save, blank when it doesn't converge (R1–R10, R12) |
 | 18–21 Dec | Branch flows and loading (R11). Validation checks, with Claude supplying the skeleton (V1–V5, E10) | In-service checkboxes, editing in the table, add/delete with the cascade rules, bus-type overrides, clear element vs. bus-type labels (E1–E9). Save the case as JSON, export a report (D1–D3) |
-| 22–24 Dec | Extras: N−1 sweep, load scaling, IEEE31 distribution analyses, zone analysis if it's defined by then | GUI for the extras, what-if comparison view, plot export for the presentation |
+| 22–24 Dec | Extras: N−1 sweep, load scaling, sensitivity matrix and injection window from the IEEE33 study, zone analysis if it's defined by then | GUI for the extras, what-if comparison view, plot export for the presentation |
 | 25 Dec | **Feature freeze.** Build the .exe, test from a fresh clone, rehearse | — |
 | 26 Dec | Final demo | — |
 
-**Progress on 14 Dec:** the GUI track has done its 11–13 Dec and 14–17 Dec items. On the engine track, `engine.py` (the interface) and the 1e-6 pu default are in; timing inside `newton_raphson` and the sparse solver haven't started.
+**Progress on 14 Dec:** the GUI track has done its 11–13 Dec and 14–17 Dec items, and from 18–21 Dec the in-service checkboxes and editing in the table, plus the new theme and Summary tiles. On the engine track, `engine.py` (the interface), the 1e-6 pu default and timing inside `newton_raphson` are in (§4.9 has the numbers); the sparse solver is next, starting with the vectorised Jacobian.
 
 ### Ideas that aren't in the notes (Claude's, for the final demo)
 - What-if comparison: solve, change something, solve again, and see the two results side by side.
@@ -200,5 +205,5 @@ Time the Ybus build, the Jacobian build and the linear solve separately on IEEE3
 
 ## 7. Reminders
 
-- Add the distribution network analyses done with Somayyeh Hoca (IEEE31 graphs) before the final demo.
+- Bring over the methods from the IEEE 33-bus study done with Somayyeh Hoca (on the transmission cases) before the final demo. See `claude/ieee33-study-for-power-flow-tool.md`.
 - GenAI policy: you write the power-system code, and Claude explains it and supplies the plumbing. The GUI is now written by Claude, so the AI Usage Statement in the README should say so. Neither README has one yet.

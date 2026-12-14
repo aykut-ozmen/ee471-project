@@ -1,32 +1,48 @@
-"""Showing a pandas DataFrame in a Qt table view."""
+"""Showing (and editing) a pandas DataFrame in a Qt table view."""
 
 import math
 from numbers import Integral, Real
 
 import numpy as np
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt
-from PySide6.QtGui import QGuiApplication, QKeySequence
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
+import pandas as pd
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QStyledItemDelegate,
+                               QTableView)
 
 SORT_ROLE = Qt.ItemDataRole.UserRole   # role that returns the raw value, used for sorting
+READ_ONLY_COLOUR = QColor("#7b8491")    # text colour of cells that cannot be edited
 
 
 class DataFrameModel(QAbstractTableModel):
-    """Read-only Qt model over a DataFrame.
+    """Qt model over a DataFrame. Read-only unless `editable` is given.
 
     headers:  {column name: header text}; columns not listed keep their name.
     formats:  {column name: format string such as "{:.4f}"}; other numbers
               are shown with up to 10 significant digits.
     background: optional function (row, column name) -> QColor or None,
               used to colour cells.
+    editable: optional function (column name) -> True if the column can be edited.
+              True/False columns are edited with a checkbox, numbers are checked.
+    choices:  {column name: function returning the allowed values}; such a column
+              is edited with a dropdown (e.g. the buses an element can connect to).
+
+    Edits change the DataFrame itself. `edited` is emitted after each change,
+    `edit_rejected` with the reason when a value is refused.
     """
 
-    def __init__(self, df=None, headers=None, formats=None, background=None, parent=None):
+    edited = Signal(int, str, object, object)    # row, column name, old value, new value
+    edit_rejected = Signal(str)                  # why the value was refused
+
+    def __init__(self, df=None, headers=None, formats=None, background=None,
+                 editable=None, choices=None, parent=None):
         super().__init__(parent)
         self._df = df
         self.headers = headers or {}
         self.formats = formats or {}
         self.background = background
+        self.editable = editable
+        self.choices = choices or {}
 
     # --- data ---
     def set_dataframe(self, df):
@@ -36,6 +52,12 @@ class DataFrameModel(QAbstractTableModel):
 
     def dataframe(self):
         return self._df
+
+    def column_name(self, column):
+        return self._df.columns[column]
+
+    def is_editable(self, column_name):
+        return self.editable is not None and self.editable(column_name)
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if self._df is None or parent.isValid() else len(self._df)
@@ -60,6 +82,12 @@ class DataFrameModel(QAbstractTableModel):
 
         if role == Qt.ItemDataRole.DisplayRole:
             return self._format(column, value)
+        if role == Qt.ItemDataRole.EditRole:
+            # the full value, not the rounded display text
+            return str(value) if isinstance(value, Real) else value
+        if role == Qt.ItemDataRole.ForegroundRole and self.editable is not None \
+                and not self.is_editable(column):
+            return READ_ONLY_COLOUR
         if role == SORT_ROLE:
             if isinstance(value, Real) and not isinstance(value, bool):
                 return float(value)
@@ -80,8 +108,71 @@ class DataFrameModel(QAbstractTableModel):
         if isinstance(value, Integral):
             return str(int(value))
         if isinstance(value, Real):
-            return f"{float(value):.10g}"
+            return f"{float(value):.6g}"     # editing shows the full value
         return str(value)
+
+    # --- editing ---
+    def flags(self, index):
+        flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+        if index.isValid() and self._df is not None:
+            column = self._df.columns[index.column()]
+            if self.is_editable(column):
+                if pd.api.types.is_bool_dtype(self._df[column]):
+                    flags |= Qt.ItemFlag.ItemIsUserCheckable
+                else:
+                    flags |= Qt.ItemFlag.ItemIsEditable
+        return flags
+
+    def setData(self, index, value, role=Qt.ItemDataRole.EditRole):
+        if not index.isValid() or self._df is None:
+            return False
+        row, column = index.row(), self._df.columns[index.column()]
+        if not self.is_editable(column):
+            return False
+        old = self._df.iat[row, index.column()]
+
+        if pd.api.types.is_bool_dtype(self._df[column]):
+            if role != Qt.ItemDataRole.CheckStateRole:
+                return False
+            new = Qt.CheckState(value) == Qt.CheckState.Checked
+        elif role == Qt.ItemDataRole.EditRole:
+            new = self._parse(column, value)
+            if new is None:
+                return False
+        else:
+            return False
+
+        if new == old:
+            return False
+        if isinstance(new, float) and pd.api.types.is_integer_dtype(self._df[column]):
+            self._df[column] = self._df[column].astype(float)   # e.g. 40 MW -> 40.5 MW
+        self._df.iat[row, index.column()] = new
+        self.dataChanged.emit(index, index)
+        self.edited.emit(row, column, old, new)
+        return True
+
+    def _parse(self, column, value):
+        """The typed text as a value for this column, or None (with edit_rejected) if not allowed."""
+        text = str(value).strip()
+        if column in self.choices:
+            allowed = list(self.choices[column]())
+            if text not in allowed:
+                self.edit_rejected.emit(f"{column}: '{text}' is not one of the allowed values.")
+                return None
+            return text
+        if pd.api.types.is_numeric_dtype(self._df[column]):
+            try:
+                number = float(text)
+            except ValueError:
+                self.edit_rejected.emit(f"{column}: '{text}' is not a number.")
+                return None
+            if not math.isfinite(number):
+                self.edit_rejected.emit(f"{column}: '{text}' is not a finite number.")
+                return None
+            if pd.api.types.is_integer_dtype(self._df[column]) and number.is_integer():
+                return int(number)
+            return number
+        return text
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if role != Qt.ItemDataRole.DisplayRole or self._df is None:
@@ -92,13 +183,50 @@ class DataFrameModel(QAbstractTableModel):
         return str(section + 1)
 
 
+class ChoiceDelegate(QStyledItemDelegate):
+    """Edits a column that has `choices` with a dropdown; other columns with a text field."""
+
+    def __init__(self, view):
+        super().__init__(view)
+        self.view = view
+
+    def _source(self, index):
+        return self.view.proxy.mapToSource(index)
+
+    def createEditor(self, parent, option, index):
+        model = self.view.source_model
+        column = model.column_name(self._source(index).column())
+        if column in model.choices:
+            combo = QComboBox(parent)
+            combo.addItems([str(v) for v in model.choices[column]()])
+            return combo
+        return super().createEditor(parent, option, index)
+
+    def setEditorData(self, editor, index):
+        if isinstance(editor, QComboBox):
+            editor.setCurrentText(str(index.data(Qt.ItemDataRole.EditRole)))
+            editor.showPopup()
+        else:
+            super().setEditorData(editor, index)
+
+    def setModelData(self, editor, model, index):
+        if isinstance(editor, QComboBox):
+            model.setData(index, editor.currentText(), Qt.ItemDataRole.EditRole)
+        else:
+            super().setModelData(editor, model, index)
+
+
 class DataFrameView(QTableView):
     """Table view for a DataFrameModel: sortable by clicking a header,
-    and Ctrl+C copies the selected cells (tab separated, pastes into Excel)."""
+    and Ctrl+C copies the selected cells (tab separated, pastes into Excel).
 
-    def __init__(self, model, stretch_last=True, parent=None):
+    front_columns are shown first (only on screen; the DataFrame keeps its order).
+    """
+
+    def __init__(self, model, stretch_last=True, front_columns=(), parent=None):
         super().__init__(parent)
         self.source_model = model
+        self.front_columns = list(front_columns)
         self.proxy = QSortFilterProxyModel(self)
         self.proxy.setSourceModel(model)
         self.proxy.setSortRole(SORT_ROLE)
@@ -109,13 +237,28 @@ class DataFrameView(QTableView):
         self.setSortingEnabled(True)
         self.setAlternatingRowColors(True)
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
-        self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        if model.editable is None:
+            self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        else:
+            self.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                                 | QAbstractItemView.EditTrigger.EditKeyPressed
+                                 | QAbstractItemView.EditTrigger.AnyKeyPressed)
+            self.setItemDelegate(ChoiceDelegate(self))
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.horizontalHeader().setStretchLastSection(stretch_last)
-        self.verticalHeader().setDefaultSectionSize(22)
+        self.verticalHeader().setDefaultSectionSize(24)
         model.modelReset.connect(self._fit_columns)
 
     def _fit_columns(self):
+        header = self.horizontalHeader()
+        df = self.source_model.dataframe()
+        if df is not None:
+            # Put the front columns first, after "id" (moving header sections changes only the view).
+            target = 1 if "id" in df.columns else 0
+            for name in self.front_columns:
+                if name in df.columns:
+                    header.moveSection(header.visualIndex(list(df.columns).index(name)), target)
+                    target += 1
         # Fit the column widths to the contents, but keep them readable.
         self.resizeColumnsToContents()
         header = self.horizontalHeader()
