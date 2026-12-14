@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from time import perf_counter
 
 import numpy as np
@@ -70,23 +71,73 @@ def jacobian(Ybus, V_mag, V_ang, P_calc, Q_calc, non_slack, pq):
     return np.block([[J1, J2], [J3, J4]])
 
 
-def jacobian_sparse(Ybus, V_mag, V_ang, P_calc, Q_calc, non_slack, pq):
-    """Polar Jacobian [[J1, J2], [J3, J4]] as a sparse matrix.
+@dataclass
+class JacobianPattern:
+    """Where every Jacobian entry goes. It depends only on Ybus and the bus types,
+    so it is worked out once per solve and used in every iteration."""
+    i: np.ndarray            # bus pairs (i[e], k[e]) of the off-diagonal Ybus entries
+    k: np.ndarray
+    G: np.ndarray            # G_ik and B_ik of each pair
+    B: np.ndarray
+    Gii: np.ndarray          # G_ii and B_ii of every bus
+    Bii: np.ndarray
+    keep_off: list           # per block (dP/dtheta, dP/d|V|, dQ/dtheta, dQ/d|V|): which off-diagonal values are in J
+    keep_diag: list          # the same for the diagonal values
+    rows: np.ndarray         # J row and column of every kept value, in the order they are concatenated
+    cols: np.ndarray
+    size: int                # J is size x size
 
-    Same formulas as jacobian(), but each one is evaluated once for all the
-    nonzero entries of Ybus at the same time, instead of in a double loop.
-    Works with Ybus as a dense numpy array or as a scipy sparse matrix.
-    """
-    V = V_mag
-    n = len(V)
+
+def jacobian_pattern(Ybus, non_slack, pq):
+    """Work out where each value of the Jacobian goes (see JacobianPattern)."""
+    n = Ybus.shape[0]
 
     # Off-diagonal entries: one for every nonzero Y_ik with i != k (both ends of each branch).
     Y = sp.coo_matrix(Ybus)              # row, col and value of every nonzero entry of Ybus
     off = Y.row != Y.col                 # True for the off-diagonal ones
     i = Y.row[off]                       # arrays: entry number e is the bus pair (i[e], k[e])
     k = Y.col[off]
-    G = Y.data[off].real                 # G_ik and B_ik of each pair
-    B = Y.data[off].imag
+
+    # Position of each bus's unknowns in J, -1 if the bus has none.
+    # J's rows use the same numbering: P equations of non_slack, then Q equations of pq.
+    pos_theta = np.full(n, -1)
+    pos_theta[non_slack] = np.arange(len(non_slack))          # row of P_i, column of theta_i
+    pos_V = np.full(n, -1)
+    pos_V[pq] = len(non_slack) + np.arange(len(pq))           # row of Q_i, column of |V_i|
+
+    # The four blocks, as (row of the equation, column of the unknown):
+    # dP/dtheta (J1), dP/d|V| (J2), dQ/dtheta (J3), dQ/d|V| (J4)
+    blocks = [(pos_theta, pos_theta), (pos_theta, pos_V), (pos_V, pos_theta), (pos_V, pos_V)]
+
+    keep_off, keep_diag, rows, cols = [], [], [], []
+    for row_of, col_of in blocks:            # off-diagonal values: equation of bus i, unknown of bus k
+        keep = (row_of[i] >= 0) & (col_of[k] >= 0)
+        keep_off.append(keep)
+        rows.append(row_of[i][keep])
+        cols.append(col_of[k][keep])
+    for row_of, col_of in blocks:            # diagonal values: equation and unknown of the same bus
+        keep = (row_of >= 0) & (col_of >= 0)
+        keep_diag.append(keep)
+        rows.append(row_of[keep])
+        cols.append(col_of[keep])
+
+    return JacobianPattern(i=i, k=k, G=Y.data[off].real, B=Y.data[off].imag,
+                           Gii=Ybus.diagonal().real, Bii=Ybus.diagonal().imag,
+                           keep_off=keep_off, keep_diag=keep_diag,
+                           rows=np.concatenate(rows), cols=np.concatenate(cols),
+                           size=len(non_slack) + len(pq))
+
+
+def jacobian_sparse(pattern, V_mag, V_ang, P_calc, Q_calc):
+    """Polar Jacobian [[J1, J2], [J3, J4]] as a sparse matrix.
+
+    Same formulas as jacobian(), but each one is evaluated once for all the
+    nonzero entries of Ybus at the same time, instead of in a double loop.
+    The values are put where jacobian_pattern() says.
+    """
+    V = V_mag
+    i, k, G, B = pattern.i, pattern.k, pattern.G, pattern.B
+    Gii, Bii = pattern.Gii, pattern.Bii
     theta = V_ang[i] - V_ang[k]          # theta_ik of each pair
 
     # Four off-diagonal formulas: the "elif Ybus[i, k] != 0" lines of jacobian(),
@@ -96,9 +147,6 @@ def jacobian_sparse(Ybus, V_mag, V_ang, P_calc, Q_calc, non_slack, pq):
     dQ_dtheta_off = -V[i] * V[k] * (G * np.cos(theta) + B * np.sin(theta))  # dQ_i/dtheta_k
     dQ_dV_off = V[i] * (G * np.sin(theta) - B * np.cos(theta))              # dQ_i/d|V_k|
 
-    # Diagonal entries: one for every bus.
-    Gii = Ybus.diagonal().real           # G_ii and B_ii of every bus (arrays of length n)
-    Bii = Ybus.diagonal().imag
 
     # Four diagonal formulas: the "if i == k" lines of jacobian(),
     # with the arrays V, P_calc, Q_calc, Gii, Bii (all of length n)
@@ -107,22 +155,15 @@ def jacobian_sparse(Ybus, V_mag, V_ang, P_calc, Q_calc, non_slack, pq):
     dQ_dtheta_diag = P_calc - Gii * (V ** 2)                          # dQ_i/dtheta_i
     dQ_dV_diag = (Q_calc / V) - Bii * V                            # dQ_i/d|V_i|
 
-    def n_by_n(off_values, diag_values):
-        """Sparse n x n matrix: off_values at the pairs (i, k), diag_values on the diagonal."""
-        return (sp.coo_matrix((off_values, (i, k)), shape=(n, n)) + sp.diags(diag_values)).tocsr()
 
-    dP_dtheta = n_by_n(dP_dtheta_off, dP_dtheta_diag)    # all buses x all buses
-    dP_dV = n_by_n(dP_dV_off, dP_dV_diag)
-    dQ_dtheta = n_by_n(dQ_dtheta_off, dQ_dtheta_diag)
-    dQ_dV = n_by_n(dQ_dV_off, dQ_dV_diag)
-
-    # Keep only the rows of the equations and the columns of the unknowns.
-    # M[rows][:, columns] picks those rows of M, then those columns.
-    J1 = dP_dtheta[non_slack][:, non_slack]  # P equations of non-slack buses, angles of non-slack buses
-    J2 = dP_dV[non_slack][:, pq]             # P equations of non-slack buses, magnitudes of PQ buses
-    J3 = dQ_dtheta[pq][:, non_slack]         # Q equations of PQ buses, angles of non-slack buses
-    J4 = dQ_dV[pq][:, pq]                    # Q equations of PQ buses, magnitudes of PQ buses
-    return sp.bmat([[J1, J2], [J3, J4]], format="csc")   # CSC is the format spsolve works in
+    # Keep the values that are in J, in the same order as pattern.rows and pattern.cols
+    off_values = [dP_dtheta_off, dP_dV_off, dQ_dtheta_off, dQ_dV_off]
+    diag_values = [dP_dtheta_diag, dP_dV_diag, dQ_dtheta_diag, dQ_dV_diag]
+    values = np.concatenate(
+        [v[keep] for v, keep in zip(off_values, pattern.keep_off)] +
+        [v[keep] for v, keep in zip(diag_values, pattern.keep_diag)])
+    return sp.csc_matrix((values, (pattern.rows, pattern.cols)),
+                         shape=(pattern.size, pattern.size))   # CSC is the format spsolve works in
 
 
 def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_iter=20):
@@ -139,6 +180,12 @@ def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_i
     history = []
     timings = {"NR mismatch": 0.0, "NR Jacobian": 0.0, "NR linear solve": 0.0}
 
+    # Where each Jacobian value goes: the same in every iteration, so worked out once.
+    # (It has to be worked out again if the bus types change during the solve.)
+    t = perf_counter()
+    pattern = jacobian_pattern(Ybus, non_slack, pq)
+    timings["NR Jacobian"] += perf_counter() - t
+
     for it in range(max_iter + 1):
         t = perf_counter()
         P_calc, Q_calc = power_injections(Ybus, V_mag, V_ang)
@@ -152,12 +199,16 @@ def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_i
             break
 
         t = perf_counter()
-        J = jacobian_sparse(Ybus, V_mag, V_ang, P_calc, Q_calc, non_slack, pq)
+        J = jacobian_sparse(pattern, V_mag, V_ang, P_calc, Q_calc)
         timings["NR Jacobian"] += perf_counter() - t
 
         t = perf_counter()
         dx = spsolve(J, mis)
         timings["NR linear solve"] += perf_counter() - t
+        # spsolve does not stop on a singular J (e.g. a bus cut off from the slack):
+        # it warns and returns NaN. Raise the same error np.linalg.solve did.
+        if not np.all(np.isfinite(dx)):
+            raise np.linalg.LinAlgError("Singular matrix")
         # The first len(non_slack) entries of dx are added to the angles of
         # the non_slack buses, and the rest to the magnitudes of the pq buses
         V_ang[non_slack] += dx[:len(non_slack)]
@@ -198,8 +249,8 @@ if __name__ == "__main__":
         non_slack = [k for k, t in enumerate(bus_type) if t != "slack"]
         pq = [k for k, t in enumerate(bus_type) if t == "pq"]
         P_calc, Q_calc = power_injections(Ybus, V_mag, V_ang)
-        J_sparse = jacobian_sparse(Ybus, V_mag, V_ang, P_calc, Q_calc, non_slack, pq)
+        J_sparse = jacobian_sparse(jacobian_pattern(Ybus, non_slack, pq), V_mag, V_ang, P_calc, Q_calc)
         Y_dense = Ybus.toarray() if sp.issparse(Ybus) else Ybus     # the loops need a dense Ybus
         J_loops = jacobian(Y_dense, V_mag, V_ang, P_calc, Q_calc, non_slack, pq)
-        print(f"  Jacobian {J_sparse.shape}: {J_sparse.nnz} nonzeros of {J_loops.size}, "
+        print(f"  Jacobian {J_sparse.shape}: {J_sparse.nnz} stored entries of {J_loops.size}, "
               f"max difference from the loops {abs(J_sparse.toarray() - J_loops).max():.1e}")

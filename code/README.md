@@ -57,7 +57,7 @@ python main.py
 |---|---|
 | `case_io.py` | `load_case`: reads a JSON case into one pandas DataFrame per table |
 | `network.py` | `bus_index`, `build_branch_ybus`, `shunt_admittances`, `build_ybus`: network model and bus admittance matrix (sparse). `bus_data`: bus types, specified P and Q, starting voltages |
-| `solver.py` | `power_injections`, `mismatch`, `jacobian_sparse`, `newton_raphson`: the polar Newton–Raphson solver. `jacobian` builds the same Jacobian element by element with the textbook loops; it is kept so that the self-check can compare the two |
+| `solver.py` | `power_injections`, `mismatch`, `jacobian_pattern`, `jacobian_sparse`, `newton_raphson`: the polar Newton–Raphson solver. `jacobian` builds the same Jacobian element by element with the textbook loops; it is kept so that the self-check can compare the two |
 | `results.py` | `total_losses`, `bus_table`: post-processing of the solution |
 | `engine.py` | `run_power_flow(tables, settings)`: the one call between the calculation modules and the user interface. Returns a `PowerFlowResult` with the results, stage timings, voltage-limit check and messages |
 | `main.py` | Starts the program |
@@ -101,7 +101,8 @@ All quantities are converted to per unit:
 - The unknowns are the voltage angles of all non-slack buses and the voltage magnitudes of the PQ buses.
 - The solver starts from a flat start, with the set-point magnitudes at the PV and slack buses and the slack angle from the case.
 - It stops when the largest mismatch in pu is below the tolerance.
-- The Jacobian is built only from the nonzero entries of Ybus: each J1–J4 formula is evaluated once for all of them, and the result is a sparse matrix. ∂P_i/∂θ_k and the other derivatives are zero unless buses i and k are connected, so J has the same pattern as Ybus (IEEE 300: 3541 nonzeros of 280,900).
+- The Jacobian is built only from the nonzero entries of Ybus: each J1–J4 formula is evaluated once for all of them, and the result is a sparse matrix. ∂P_i/∂θ_k and the other derivatives are zero unless buses i and k are connected, so J has the same pattern as Ybus (IEEE 300: 3736 entries of 280,900).
+- Where each value goes in J depends only on Ybus and the bus types, not on the voltages. `jacobian_pattern` works it out once per solve, and each iteration only computes the values. This is still the exact Newton–Raphson Jacobian, recomputed in every iteration.
 - Each iteration solves J · Δx = mismatch with a sparse LU factorisation (`scipy.sparse.linalg.spsolve`).
 
 **Losses:** Ybus is kept in two parts, branches (lines and transformers) and shunts. The total branch loss is the sum of V · conj(Y_branch · V) over all buses.
@@ -119,7 +120,7 @@ All five provided cases were solved from a flat start with tolerance 1e-8 pu.
 | IEEE 118 | 4 | 133.170 | −228.032 |
 | IEEE 300 | 5 | 424.887 | 577.683 |
 
-With the sparse Ybus and Jacobian, IEEE 300 solves in about 20 ms in total, against about 160 ms with the dense matrices and element-by-element Jacobian of the first-review version.
+With the sparse Ybus and Jacobian, IEEE 300 solves in about 10 ms in total (`python engine.py`), against about 160 ms with the dense matrices and element-by-element Jacobian of the first-review version.
 
 ## Building the executable
 From the `code` folder, with the virtual environment active:
