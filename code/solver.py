@@ -1,9 +1,15 @@
+import warnings
 from dataclasses import dataclass
 from time import perf_counter
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.sparse.linalg import spsolve
+from scipy.sparse.linalg import MatrixRankWarning, spsolve
+
+
+# Newton-Raphson stops early, as diverged, when the largest mismatch grows past
+# this many times its value at the start.
+DIVERGENCE_FACTOR = 1e4
 
 
 def power_injections(Ybus, V_mag, V_ang):
@@ -166,11 +172,34 @@ def jacobian_sparse(pattern, V_mag, V_ang, P_calc, Q_calc):
                          shape=(pattern.size, pattern.size))   # CSC is the format spsolve works in
 
 
+def largest_mismatch(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang):
+    """The largest power mismatch at the given voltages: (bus number, "P" or "Q", mismatch in pu).
+
+    P is checked at the non-slack buses and Q at the PQ buses, as in mismatch().
+    """
+    P_calc, Q_calc = power_injections(Ybus, V_mag, V_ang)
+    bus_type = np.array(bus_type)
+    dP = np.where(bus_type != "slack", P_spec - P_calc, 0.0)
+    dQ = np.where(bus_type == "pq", Q_spec - Q_calc, 0.0)
+    kP = int(np.argmax(np.abs(dP)))
+    kQ = int(np.argmax(np.abs(dQ)))
+    if abs(dP[kP]) >= abs(dQ[kQ]):
+        return kP, "P", float(dP[kP])
+    return kQ, "Q", float(dQ[kQ])
+
+
 def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_iter=20):
     """Polar Newton-Raphson power flow.
 
     Returns V_mag, V_ang (rad), iterations used, converged flag, mismatch history,
     and the time (s) spent in each part, summed over all iterations.
+
+    It stops before max_iter, not converged, when the solution blows up: the largest
+    mismatch grows past DIVERGENCE_FACTOR times its starting value (or to NaN), or J
+    becomes singular after the first iteration. A J that is singular from the start
+    raises LinAlgError: a bus or a group of buses has no path to the slack.
+    If it does not converge, the voltages returned are those of the iteration with
+    the smallest mismatch (the closest it got to a solution).
     """
     non_slack = [k for k, t in enumerate(bus_type) if t != "slack"]
     pq = [k for k, t in enumerate(bus_type) if t == "pq"]
@@ -179,6 +208,7 @@ def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_i
     V_ang = V_ang.copy()
     history = []
     timings = {"NR mismatch": 0.0, "NR Jacobian": 0.0, "NR linear solve": 0.0}
+    best_mismatch, best_V = np.inf, (V_mag.copy(), V_ang.copy())   # closest to a solution so far
 
     # Where each Jacobian value goes: the same in every iteration, so worked out once.
     # (It has to be worked out again if the bus types change during the solve.)
@@ -195,26 +225,35 @@ def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_i
 
         if history[-1] < tol:
             return V_mag, V_ang, it, True, history, timings
+        if history[-1] < best_mismatch:
+            best_mismatch, best_V = history[-1], (V_mag.copy(), V_ang.copy())
         if it == max_iter:
             break
+        if not np.isfinite(history[-1]) or history[-1] > DIVERGENCE_FACTOR * history[0]:
+            break                                    # diverging: no point in going on
 
         t = perf_counter()
         J = jacobian_sparse(pattern, V_mag, V_ang, P_calc, Q_calc)
         timings["NR Jacobian"] += perf_counter() - t
 
         t = perf_counter()
-        dx = spsolve(J, mis)
+        with warnings.catch_warnings():              # a singular J is handled just below
+            warnings.simplefilter("ignore", MatrixRankWarning)
+            dx = spsolve(J, mis)
         timings["NR linear solve"] += perf_counter() - t
-        # spsolve does not stop on a singular J (e.g. a bus cut off from the slack):
-        # it warns and returns NaN. Raise the same error np.linalg.solve did.
+        # spsolve does not stop on a singular J: it returns NaN.
         if not np.all(np.isfinite(dx)):
-            raise np.linalg.LinAlgError("Singular matrix")
+            if it == 0:
+                # Singular from the start: the structure is the problem (a bus cut off from
+                # the slack). Raise the same error np.linalg.solve did.
+                raise np.linalg.LinAlgError("Singular matrix")
+            break                                    # singular later on: the solution is falling apart
         # The first len(non_slack) entries of dx are added to the angles of
         # the non_slack buses, and the rest to the magnitudes of the pq buses
         V_ang[non_slack] += dx[:len(non_slack)]
         V_mag[pq] += dx[len(non_slack):]
 
-    return V_mag, V_ang, max_iter, False, history, timings
+    return best_V[0], best_V[1], it, False, history, timings      # not converged
 
 
 if __name__ == "__main__":

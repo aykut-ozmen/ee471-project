@@ -21,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 from network import bus_index, build_ybus, bus_data
-from solver import newton_raphson
+from solver import largest_mismatch, newton_raphson
 from results import total_losses
 
 
@@ -230,8 +230,25 @@ def run_power_flow(tables, settings=None):
                     f"(max mismatch {result.max_mismatch_pu:.2e} pu, "
                     f"{result.total_time_s * 1000:.0f} ms).")
     else:
-        result.error(f"Newton-Raphson did not converge in {plural(result.iterations, 'iteration')}. "
-                     f"Max mismatch {result.max_mismatch_pu:.2e} pu.")
+        first, last = result.mismatch_history[0], result.max_mismatch_pu
+        stopped_early = result.iterations < settings.max_iter
+        if stopped_early or not np.isfinite(last) or last > first:
+            text = (f"Newton-Raphson diverged after {plural(result.iterations, 'iteration')} "
+                    f"(max mismatch {first:.2e} pu at the start, {last:.2e} pu at the end). "
+                    f"The case may have no solution, e.g. too much load, or wrong data.")
+        else:
+            text = (f"Newton-Raphson did not converge in {plural(result.iterations, 'iteration')}: "
+                    f"the max mismatch went down from {first:.2e} to {last:.2e} pu, but not below "
+                    f"the tolerance. More iterations may help.")
+
+        # Where the mismatch is largest, as a hint to the cause. The solver returns the
+        # voltages of the iteration that came closest to a solution.
+        best = int(np.nanargmin(result.mismatch_history))
+        k, kind, dS = largest_mismatch(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang)
+        unit = "MW" if kind == "P" else "MVAr"
+        text += (f" Closest to a solution at iteration {best}: largest mismatch at "
+                 f"{result.bus_names[k]}, Δ{kind} = {dS * result.base_mva:.1f} {unit}.")
+        result.error(text)
         return result
 
     # 5. Voltage limits

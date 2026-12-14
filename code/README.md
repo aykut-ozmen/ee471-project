@@ -104,6 +104,7 @@ All quantities are converted to per unit:
 - The Jacobian is built only from the nonzero entries of Ybus: each J1–J4 formula is evaluated once for all of them, and the result is a sparse matrix. ∂P_i/∂θ_k and the other derivatives are zero unless buses i and k are connected, so J has the same pattern as Ybus (IEEE 300: 3736 entries of 280,900).
 - Where each value goes in J depends only on Ybus and the bus types, not on the voltages. `jacobian_pattern` works it out once per solve, and each iteration only computes the values. This is still the exact Newton–Raphson Jacobian, recomputed in every iteration.
 - Each iteration solves J · Δx = mismatch with a sparse LU factorisation (`scipy.sparse.linalg.spsolve`).
+- If it doesn't converge, it reports whether it diverged or only needs more iterations, and names the bus with the largest mismatch at the iteration that came closest to a solution. It stops early, as diverged, when the largest mismatch grows past 10⁴ times its starting value or J becomes singular after the first iteration. A J that is singular from the start means a bus or a group of buses has no path to the slack.
 
 **Losses:** Ybus is kept in two parts, branches (lines and transformers) and shunts. The total branch loss is the sum of V · conj(Y_branch · V) over all buses.
 
