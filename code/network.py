@@ -1,4 +1,5 @@
 import numpy as np
+import scipy.sparse as sp
 
 
 def bus_index(tables):
@@ -7,13 +8,20 @@ def bus_index(tables):
 
 
 def build_branch_ybus(tables, idx):
-    """Ybus with lines and transformers only. Shunts are added separately."""
+    """Ybus with lines and transformers only, as a sparse matrix. Shunts are added separately."""
     base_mva = tables["Network"]["base_mva"][0]
     f_hz = tables["Network"]["f_hz"][0]
     base_kv = dict(zip(tables["Node"]["name"], tables["Node"]["base_kv"]))
 
     n = len(idx)
-    Y = np.zeros((n, n), dtype=complex)
+    # Ybus is collected as a list of stamps (row, column, value) instead of a full n x n array.
+    rows, cols, vals = [], [], []
+
+    def stamp(r, c, value):
+        """Add value to Y[r, c]. Stamps on the same (r, c) are added up when the matrix is built."""
+        rows.append(r)
+        cols.append(c)
+        vals.append(value)
 
     for line in tables["Line"].itertuples():
         if not line.in_service:
@@ -29,11 +37,11 @@ def build_branch_ybus(tables, idx):
                    1j * 2 * np.pi * f_hz * line.c_nf_per_km * 1e-9
         ) * line.length_km * z_base # total charging admittance in pu
 
-        # the four stamps into Y:
-        Y[i, i] += y_series + y_charge / 2
-        Y[j, j] += y_series + y_charge / 2
-        Y[i, j] -= y_series
-        Y[j, i] -= y_series
+        # the four stamps
+        stamp(i, i, y_series + y_charge / 2)
+        stamp(j, j, y_series + y_charge / 2)
+        stamp(i, j, -y_series)
+        stamp(j, i, -y_series)
 
     for tr in tables["Transformer"].itertuples():
         if not tr.in_service:
@@ -73,12 +81,14 @@ def build_branch_ybus(tables, idx):
 
         y_series = 1 / z_series
         # the four stamps
-        Y[h, h] += (y_series + y_shunt) / (abs(t) ** 2)
-        Y[h, l] -= y_series / np.conj(t)
-        Y[l, h] -= y_series / t
-        Y[l, l] += y_series + y_shunt
+        stamp(h, h, (y_series + y_shunt) / (abs(t) ** 2))
+        stamp(h, l, -y_series / np.conj(t))
+        stamp(l, h, -y_series / t)
+        stamp(l, l, y_series + y_shunt)
 
-    return Y
+    # Build the sparse matrix from the stamps. Converting to CSR adds up the stamps that
+    # land on the same (r, c), exactly like += did. CSR is fast for Ybus @ V.
+    return sp.coo_matrix((vals, (rows, cols)), shape=(n, n), dtype=complex).tocsr()
 
 def shunt_admittances(tables, idx):
     """Shunt admittance at each bus (pu), as a vector of length n."""
@@ -97,9 +107,9 @@ def shunt_admittances(tables, idx):
 
 
 def build_ybus(tables, idx):
-    """Full Ybus = branches + shunts on the diagonal. Returns both."""
+    """Full Ybus = branches + shunts on the diagonal. Returns both, as sparse matrices."""
     Y_branch = build_branch_ybus(tables, idx)
-    Ybus = Y_branch + np.diag(shunt_admittances(tables, idx))
+    Ybus = (Y_branch + sp.diags(shunt_admittances(tables, idx))).tocsr()
     return Ybus, Y_branch
 
 def bus_data(tables, idx):
@@ -155,7 +165,9 @@ if __name__ == "__main__":
             S_ref[k] = -(r.p_mw + 1j * r.q_mvar) / base_mva
 
         S = V * np.conj(Y_branch @ V)
-        print(case, "max error (pu):", np.abs(S - S_ref).max())
+        n = len(idx)
+        print(case, "max error (pu):", np.abs(S - S_ref).max(),
+              f"| Ybus: {Ybus.nnz} nonzeros of {n * n} ({Ybus.nnz / n ** 2:.1%})")
 
     tables = load_case(Path(__file__).parent.parent / "cases" / "json" / "ieee14.json")
     idx = bus_index(tables)
