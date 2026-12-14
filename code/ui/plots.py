@@ -4,6 +4,7 @@ import matplotlib
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 matplotlib.rcParams["savefig.dpi"] = 200      # saved plots are sharp enough for slides
@@ -20,16 +21,29 @@ class PlotToolbar(NavigationToolbar2QT):
     """The matplotlib toolbar with only Home, Pan, Zoom and Save."""
     toolitems = [t for t in NavigationToolbar2QT.toolitems if t[0] in ("Home", "Pan", "Zoom", "Save")]
 
+    def save_figure(self, *args):
+        # Saved plots never include the hover box (Save can also be pressed with S or Ctrl+S).
+        self.parent()._hide_hover()
+        return super().save_figure(*args)
+
 
 class ProfilePlots(QWidget):
     """Two plots sharing the bus axis: |V| with its limits on top, angle below.
-    Hovering over a bus shows its values."""
+    Hovering over a bus shows its values.
+
+    Speed: a full redraw of both plots takes tens of milliseconds on IEEE300, so
+    - the layout (margins, label positions) is worked out only for a new result or
+      a resize, not on every redraw, and
+    - the hover line and box are "blitted": a snapshot of the finished plots is kept,
+      and moving the mouse only redraws the hover marks on top of it.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         # dpi fixed at 100 so the plots look the same on every computer; on scaled
         # (high-DPI) screens the Qt backend multiplies it by the screen scaling itself.
-        self.figure = Figure(dpi=100, layout="constrained")
+        self.figure = Figure(dpi=100)
+        self.layout_engine = ConstrainedLayoutEngine()
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.toolbar = PlotToolbar(self.canvas, self, coordinates=False)
 
@@ -41,14 +55,19 @@ class ProfilePlots(QWidget):
         self.ax_v, self.ax_a = self.figure.subplots(2, 1, sharex=True)
         self.canvas.mpl_connect("motion_notify_event", self._on_mouse_move)
         self.canvas.mpl_connect("figure_leave_event", lambda event: self._hide_hover())
+        self.canvas.mpl_connect("resize_event", lambda event: self._update_layout())
+        self.canvas.mpl_connect("draw_event", self._on_draw)
 
         self.result = None
+        self.background = None      # snapshot of the plots without the hover marks
+        self.hover_artists = []
         self.clear()
 
     # ------------------------------------------------------------------ drawing
     def clear(self, text="No results"):
         """Empty plots with a short note in the middle."""
         self.result = None
+        self.hover_artists = []
         for ax in (self.ax_v, self.ax_a):
             ax.clear()
             ax.set_axis_off()
@@ -101,17 +120,45 @@ class ProfilePlots(QWidget):
             ax.set_xticks(x)
         ax.set_xlim(0.5, n + 0.5)
 
-        # Hover marks, hidden until the mouse is over a bus.
-        self.hover_lines = [a.axvline(1, color=LIMIT_COLOUR, lw=0.8, visible=False)
+        # Hover marks, hidden until the mouse is over a bus. animated=True keeps them
+        # out of normal redraws; they are drawn on top of the snapshot instead.
+        self.hover_lines = [a.axvline(1, color=LIMIT_COLOUR, lw=0.8, visible=False, animated=True)
                             for a in (self.ax_v, self.ax_a)]
         self.hover_box = self.ax_v.annotate(
             "", xy=(1, vm[0]), xytext=(12, -12), textcoords="offset points", va="top",
-            fontsize=7.5, visible=False, annotation_clip=False, zorder=10,
+            fontsize=7.5, visible=False, annotation_clip=False, zorder=10, animated=True,
             bbox=dict(boxstyle="round,pad=0.4", fc="white", ec="0.6", alpha=0.95))
+        self.hover_artists = self.hover_lines + [self.hover_box]
         self.hover_bus = None
 
         self.toolbar.update()          # Home returns to this view
+        self._update_layout()
         self.canvas.draw_idle()
+
+    def _update_layout(self):
+        """Work out the margins so titles and labels fit (only needed when the content or size changes)."""
+        if self.result is not None:
+            self.layout_engine.execute(self.figure)
+
+    def _on_draw(self, event):
+        """After every full redraw: keep a snapshot and put the hover marks back on top."""
+        if event.canvas is not self.canvas:
+            return   # a redraw for saving to a file (PNG/PDF/SVG), not the screen
+        self.background = self.canvas.copy_from_bbox(self.figure.bbox)
+        for artist in self.hover_artists:
+            if artist.get_visible():
+                self.figure.draw_artist(artist)
+
+    def _redraw_hover(self):
+        """Redraw only the hover marks on top of the snapshot."""
+        if self.background is None:
+            self.canvas.draw_idle()
+            return
+        self.canvas.restore_region(self.background)
+        for artist in self.hover_artists:
+            if artist.get_visible():
+                self.figure.draw_artist(artist)
+        self.canvas.blit(self.figure.bbox)
 
     # ------------------------------------------------------------------ hover
     def _on_mouse_move(self, event):
@@ -143,7 +190,7 @@ class ProfilePlots(QWidget):
         for line in self.hover_lines:
             line.set_xdata([k + 1, k + 1])
             line.set_visible(True)
-        self.canvas.draw_idle()
+        self._redraw_hover()
 
     def _hide_hover(self):
         if self.result is None or self.hover_bus is None:
@@ -152,4 +199,4 @@ class ProfilePlots(QWidget):
         self.hover_box.set_visible(False)
         for line in self.hover_lines:
             line.set_visible(False)
-        self.canvas.draw_idle()
+        self._redraw_hover()
