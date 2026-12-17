@@ -49,15 +49,15 @@ python main.py
    - Every change is checked and logged in Messages, the window title gets a `*`, and an orange **OUT OF DATE** badge shows that the results no longer match the case until you run it again.
 3. **Newton-Raphson Solver:**
    - **Tolerance (pu)** is the convergence limit for the largest power mismatch. The default is 1e-6 pu. **Max iterations** is the iteration limit.
-   - **Voltage limits (pu):** *From case* uses each bus's `min_vm_pu` and `max_vm_pu` from the case file (0.95–1.05 pu where the case has none). *Manual* applies the two values on the right to every bus.
+   - **Voltage limits (pu):** *From case* uses each bus's `min_vm_pu` and `max_vm_pu` (0.95–1.05 pu where the case has none). The boxes on the right show them, or "varies" if the buses have different limits. *Manual* applies the values typed in the boxes to every bus, and remembers them when you switch back to *From case*.
    - **Islands:** an island with a generator but no slack is not solved. With this option, the bus of its largest generator becomes the slack.
    - **Q limits:** keeps the generators within `min_q_mvar` and `max_q_mvar`. Off by default, as in the reference results.
 4. **Run power flow** (or F5) solves the case. The **Results** box has six tabs:
    - **Summary:** tiles with the status, iterations, max mismatch, solution time, total P and Q losses, the lowest and highest |V|, the number of voltage violations, and the highest branch loading
    - **Buses:** the type used, |V|, angle, generator P and Q, and voltage limits of every bus. A bus outside its limits has its |V| and status (Overvoltage or Undervoltage) in red. *Show violations only* hides the other buses.
    - **Branches:** P and Q at both ends, losses, currents and loading of every line and transformer. Loadings above 100% are red. *Show overloads only* hides the others.
-   - **Profiles:** |V| (with the limits) and angle plotted against the buses. Hover over a bus to read its values. The toolbar zooms, pans and saves the plot as PNG, PDF or SVG.
-   - **Sensitivity:** a heatmap of how |V| or the angle of each bus changes when another bus injects 1 MVAr or 1 MW more. Hover over a cell to read it. *Copy as table* copies the matrix for Excel.
+   - **Profiles:** |V| (with the limits) and angle plotted against the buses. Hover over a bus to read its values. The toolbar zooms, pans and saves the plot as PNG, PDF or SVG. Zooming in labels more buses, down to every one.
+   - **Sensitivity:** a heatmap of how |V| or the angle of each bus changes when another bus injects 1 MVAr or 1 MW more. Blue means it goes up, red means it goes down, in every case. Hover over a cell to read it. *Copy as table* copies the matrix for Excel.
    - **Convergence:** the largest mismatch at each iteration
 5. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF.
 6. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations.

@@ -7,6 +7,7 @@ import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 from matplotlib.layout_engine import ConstrainedLayoutEngine
+from matplotlib.ticker import FuncFormatter, Locator
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 matplotlib.rcParams["savefig.dpi"] = 200      # saved plots are sharp enough for slides
@@ -17,6 +18,50 @@ V_COLOUR = "#1565c0"
 ANGLE_COLOUR = "#2e7d32"
 VIOLATION_COLOUR = "#c62828"
 LIMIT_COLOUR = "#757575"
+
+
+class BusLocator(Locator):
+    """Axis ticks at whole buses: as many as fit next to each other. Zooming in shows more of
+    them, down to every bus."""
+
+    def __init__(self, first, count, spacing):
+        """Buses are at first, first + 1, ... on the axis. spacing: room for one label, in points."""
+        self.first, self.count, self.spacing = first, count, spacing
+
+    def __call__(self):
+        low, high = sorted(self.axis.get_view_interval())
+        low = max(int(np.ceil(low)), self.first)
+        high = min(int(np.floor(high)), self.first + self.count - 1)
+        if high < low:
+            return []
+        box = self.axis.axes.bbox
+        length = box.width if self.axis.axis_name == "x" else box.height
+        room = max(1, int(length * 72 / self.axis.axes.figure.dpi / self.spacing))     # labels that fit
+        visible = high - low + 1
+        step = next(s * 10 ** p for p in range(9) for s in (1, 2, 3, 4, 5) if visible <= room * s * 10 ** p)
+        # the 5th, 10th, 15th ... bus, at the same places wherever the view is
+        ticks = np.arange(self.first + step - 1, high + 1, step)
+        return ticks[ticks >= low]
+
+    def tick_values(self, vmin, vmax):
+        return self()
+
+
+def label_buses(axis, names, first, rotated):
+    """Label an axis with bus names. rotated: the labels are side by side along their height
+    (a y axis, or an x axis with vertical text)."""
+    if all(name.startswith("Bus ") for name in names):
+        names = [name[4:] for name in names]            # the axis title already says "Bus"
+    size = axis.get_major_ticks(1)[0].label1.get_fontsize()
+    longest = max(len(name) for name in names)
+    spacing = 1.3 * size if rotated else (0.6 * longest + 0.6) * size
+
+    def text(position, _):
+        k = int(round(position)) - first
+        return names[k] if 0 <= k < len(names) else ""
+
+    axis.set_major_locator(BusLocator(first, len(names), spacing))
+    axis.set_major_formatter(FuncFormatter(text))
 
 
 class PlotToolbar(NavigationToolbar2QT):
@@ -116,10 +161,11 @@ class ProfilePlots(QWidget):
         ax.set_axis_on()
         ax.plot(x, va, "-o", color=ANGLE_COLOUR, lw=1, ms=marker)
         ax.set_ylabel("Angle (deg)")
-        ax.set_xlabel("Bus (in case order)")
+        ax.set_xlabel("Bus")
         ax.grid(alpha=0.3)
-        if n <= 30:
-            ax.set_xticks(x)
+        long_names = max(len(name) for name in result.bus_names) > 8
+        ax.tick_params(axis="x", labelrotation=90 if long_names else 0)
+        label_buses(ax.xaxis, result.bus_names, first=1, rotated=long_names)     # both plots share this axis
         ax.set_xlim(0.5, n + 0.5)
 
         # Hover marks, hidden until the mouse is over a bus. animated=True keeps them

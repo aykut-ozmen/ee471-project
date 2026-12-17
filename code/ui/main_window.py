@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 from case_io import add_optional_columns, empty_case, load_case, save_case
 from checks import (BUS_COLUMNS, BUS_TYPE_CHOICES, check_case, check_table, missing_parts,
                     name_list)
-from engine import DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Message, Settings, plural, run_power_flow
+from engine import (DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Message, Settings, case_voltage_limits, plural,
+                    run_power_flow)
 from report import save_report
 from ui.add_dialog import ELEMENT_WORDS, AddElementDialog
 from ui.messages_panel import MessagesPanel
@@ -84,6 +85,34 @@ class PowerFlowWorker(QThread):
             self.result_ready.emit(run_power_flow(self.tables, self.settings))
         except Exception:
             self.crashed.emit(traceback.format_exc())
+
+
+class LimitSpinBox(QDoubleSpinBox):
+    """A voltage limit in pu: either typed in (Manual) or only shown (From case)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.case_text = None            # what to show instead of the value, with From case
+
+    def show_manual(self, value):
+        self.case_text = None
+        self.setToolTip("")
+        self.setValue(value)
+        self._refresh()
+
+    def show_case(self, limits):
+        """Show the limit all the buses share, or "varies" with the range in the tooltip."""
+        low, high = min(limits), max(limits)
+        same = low == high
+        self.case_text = f"{low:.3f}" if same else "varies"
+        self.setToolTip("" if same else f"{low:.3f} to {high:.3f} pu, depending on the bus")
+        self._refresh()
+
+    def _refresh(self):
+        self.lineEdit().setText(self.textFromValue(self.value()))
+
+    def textFromValue(self, value):
+        return self.case_text if self.case_text is not None else super().textFromValue(value)
 
 
 class NewCaseDialog(QDialog):
@@ -281,11 +310,12 @@ class MainWindow(QMainWindow):
         self.limits_combo = QComboBox()
         self.limits_combo.addItems(["From case", "Manual"])
         self.limits_combo.setToolTip(
-            "From case: each bus uses min_vm_pu / max_vm_pu from the case file\n"
+            "From case: each bus uses min_vm_pu / max_vm_pu from the case, shown on the right\n"
             f"({DEFAULT_VMIN_PU}–{DEFAULT_VMAX_PU} pu where the case has none).\n"
             "Manual: the two values on the right apply to every bus.")
-        self.vmin_spin = QDoubleSpinBox()
-        self.vmax_spin = QDoubleSpinBox()
+        self.manual_limits = (DEFAULT_VMIN_PU, DEFAULT_VMAX_PU)     # the last pair typed in
+        self.vmin_spin = LimitSpinBox()
+        self.vmax_spin = LimitSpinBox()
         for spin, value in [(self.vmin_spin, DEFAULT_VMIN_PU), (self.vmax_spin, DEFAULT_VMAX_PU)]:
             spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
             spin.setRange(0.5, 1.5)
@@ -481,6 +511,7 @@ class MainWindow(QMainWindow):
         for name in INPUT_TABLES:
             self._show_table(name)
         self.case_stack.setCurrentIndex(1)
+        self._show_case_limits()
         self._update_title()
         self.show_result(None)   # results of the previous case no longer apply
         self._update_actions()
@@ -604,9 +635,29 @@ class MainWindow(QMainWindow):
         return settings
 
     def _limits_mode_changed(self, mode):
+        """Manual brings back the last manual pair. From case shows the limits of the case."""
         manual = mode == "Manual"
+        if not manual:
+            self.manual_limits = (self.vmin_spin.value(), self.vmax_spin.value())
         self.vmin_spin.setEnabled(manual)
         self.vmax_spin.setEnabled(manual)
+        if manual:
+            self.vmin_spin.show_manual(self.manual_limits[0])
+            self.vmax_spin.show_manual(self.manual_limits[1])
+        else:
+            self._show_case_limits()
+
+    def _show_case_limits(self):
+        """With From case, show the limits the next run will use."""
+        if self.limits_combo.currentText() != "From case":
+            return
+        if self.tables is None or len(self.tables["Node"]) == 0:
+            lower, upper = [DEFAULT_VMIN_PU], [DEFAULT_VMAX_PU]
+        else:
+            limits = case_voltage_limits(self.tables)
+            lower, upper = limits["min_vm_pu"][0], limits["max_vm_pu"][0]
+        self.vmin_spin.show_case(lower)
+        self.vmax_spin.show_case(upper)
 
     def run_power_flow(self):
         if self.tables is None:
@@ -744,6 +795,7 @@ class MainWindow(QMainWindow):
         self._case_changed()
 
     def _case_changed(self):
+        self._show_case_limits()           # a limit may have been edited, or a bus added or deleted
         self.modified = True
         self._update_title()
         if self.result is not None:

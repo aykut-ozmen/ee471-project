@@ -2,18 +2,20 @@
 
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
+from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from engine import voltage_sensitivities
-from ui.plots import LIMIT_COLOUR, PlotToolbar
+from ui.plots import LIMIT_COLOUR, PlotToolbar, label_buses
 
-# One hue, light to dark, when the values have one sign; blue - grey - red when they have both.
-ONE_SIGN = LinearSegmentedColormap.from_list(
-    "one_sign", ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"])
-TWO_SIGNS = LinearSegmentedColormap.from_list("two_signs", ["#1757ac", "#6aabf1", "#efefef", "#ec8f8f", "#b3282a"])
+# The same colours in every case and view: grey is zero, blue is positive (the voltage or angle
+# goes up), red is negative (it goes down). Darker means stronger.
+ZERO = "#eef0f3"
+BLUES = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#1757ac", "#0e3d7e"]
+REDS = ["#fbd9d7", "#f4b3b0", "#ea8784", "#da5653", "#b3282a", "#7d1517"]
+COLOURS = LinearSegmentedColormap.from_list("down_up", REDS[::-1] + [ZERO] + BLUES)
 
 # text in the box, attributes of Sensitivities (matrix, row names, column names), unit, what is injected
 VIEWS = [
@@ -96,26 +98,24 @@ class SensitivityPanel(QWidget):
         # A few very sensitive buses would make all the others look the same, so the colours
         # stop at the 99th percentile. The readout always shows the real value.
         top = float(np.percentile(np.abs(values), 99)) or float(np.abs(values).max()) or 1.0
-        clipped = np.abs(values).max() > top * 1.001
-        if values.min() < -0.05 * top:
-            colours, norm, extend = TWO_SIGNS, TwoSlopeNorm(0, -top, top), "both" if clipped else "neither"
-        else:
-            colours, norm, extend = ONE_SIGN, None, "max" if clipped else "neither"
+        above, below = values.max() > top * 1.001, values.min() < -top * 1.001
+        extend = {(True, True): "both", (True, False): "max", (False, True): "min"}.get((above, below), "neither")
 
         ax = self.figure.add_subplot()
-        image = ax.imshow(values, cmap=colours, norm=norm, aspect="auto", interpolation="nearest",
-                          **({} if norm is not None else {"vmin": 0, "vmax": top}))
+        image = ax.imshow(values, cmap=COLOURS, norm=Normalize(-top, top), aspect="auto", interpolation="nearest")
         bar = self.figure.colorbar(image, ax=ax, extend=extend, pad=0.02)
+        if values.min() > -0.01 * top:
+            bar.ax.set_ylim(0, top)            # nothing visibly red: show only the blue half of the scale
         bar.set_label(unit)
         bar.outline.set_visible(False)
         ax.set_title(f"{self.result.case_name}: change of {quantity} for 1 "
                      f"{'MVAr' if injected == 'Q' else 'MW'} more injected", fontsize=9)
         ax.set_xlabel(f"Bus where {injected} is injected")
         ax.set_ylabel(f"Bus whose {quantity} changes")
-        for set_ticks, names, rotation in [(ax.set_xticks, self.columns, 90), (ax.set_yticks, self.rows, 0)]:
-            step = max(1, int(np.ceil(len(names) / 30)))      # at most about 30 labels on each axis
-            ticks = range(0, len(names), step)
-            set_ticks(ticks, [names[t] for t in ticks], rotation=rotation, fontsize=7)
+        ax.tick_params(axis="x", labelrotation=90, labelsize=7)
+        ax.tick_params(axis="y", labelsize=7)
+        label_buses(ax.xaxis, self.columns, first=0, rotated=True)
+        label_buses(ax.yaxis, self.rows, first=0, rotated=True)
         for side in ax.spines.values():
             side.set_visible(False)
         ax.tick_params(length=0)
@@ -129,7 +129,9 @@ class SensitivityPanel(QWidget):
         if self.matrix is None:
             return
         a, b = np.unravel_index(np.argmax(np.abs(self.matrix)), self.matrix.shape)
-        self.readout.setText(f"Strongest: {self._describe(a, b)}  Hover over a cell to read it.")
+        quantity = VIEWS[self.view_combo.currentIndex()][7]
+        self.readout.setText(f"Blue: the {'angle' if quantity == 'angle' else 'voltage'} goes up. Red: it goes down. "
+                             f"Hover over a cell to read it.\nStrongest: {self._describe(a, b)}")
 
     def _describe(self, a, b):
         view = VIEWS[self.view_combo.currentIndex()]

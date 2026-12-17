@@ -156,11 +156,28 @@ def plural(n, word):
     return f"{n} {word}es" if word.endswith(("s", "ch")) else f"{n} {word}s"
 
 
+def case_voltage_limits(tables):
+    """The |V| limits (pu) that "From case" gives each bus, in the order of the Node table.
+
+    min_vm_pu / max_vm_pu, or the defaults where those are missing.
+    Returns {column: (array of limits, number of buses that use the default)}.
+    """
+    node = tables["Node"]
+    limits = {}
+    for column, default in [("min_vm_pu", DEFAULT_VMIN_PU), ("max_vm_pu", DEFAULT_VMAX_PU)]:
+        if column in node.columns:
+            values = pd.to_numeric(node[column], errors="coerce")
+        else:
+            values = pd.Series(np.nan, index=node.index)
+        limits[column] = (values.fillna(default).to_numpy(dtype=float), int(values.isna().sum()))
+    return limits
+
+
 def voltage_limits(tables, bus_names, settings, result):
     """Lower and upper |V| limits (pu) of every bus, in Ybus order.
 
-    Manual limits from the settings apply to every bus. Otherwise each bus uses
-    min_vm_pu / max_vm_pu from the Node table, or the defaults where those are missing.
+    Manual limits from the settings apply to every bus. Otherwise each bus uses its own
+    limits, see case_voltage_limits.
     """
     n = len(bus_names)
     if settings.manual_vmin_pu is not None:
@@ -170,18 +187,11 @@ def voltage_limits(tables, bus_names, settings, result):
         return np.full(n, settings.manual_vmin_pu), np.full(n, settings.manual_vmax_pu)
 
     result.limits_source = "case"
-    node = tables["Node"].set_index("name")
-    limits = []
-    for column, default in [("min_vm_pu", DEFAULT_VMIN_PU), ("max_vm_pu", DEFAULT_VMAX_PU)]:
-        if column in node.columns:
-            values = pd.to_numeric(node[column], errors="coerce").reindex(bus_names)
-        else:
-            values = pd.Series(np.nan, index=bus_names)
-        missing = int(values.isna().sum())
+    limits = case_voltage_limits(tables)          # Ybus order is the order of the Node table
+    for (column, (_, missing)), default in zip(limits.items(), [DEFAULT_VMIN_PU, DEFAULT_VMAX_PU]):
         if missing:
             result.info(f"No {column} in the case for {plural(missing, 'bus')}; using {default} pu.")
-        limits.append(values.fillna(default).to_numpy(dtype=float))
-    return limits[0], limits[1]
+    return limits["min_vm_pu"][0], limits["max_vm_pu"][0]
 
 
 def check_voltage_limits(result):
