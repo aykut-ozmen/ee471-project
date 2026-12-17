@@ -6,16 +6,21 @@ from pathlib import Path
 
 import pandas as pd
 from PySide6.QtCore import QSettings, Qt, QThread, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-                               QMainWindow, QMessageBox, QPushButton, QSpinBox, QSplitter,
+from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+                               QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter,
                                QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
 
-from case_io import load_case
-from engine import DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Settings, plural, run_power_flow
+from case_io import add_optional_columns, empty_case, load_case, save_case
+from checks import (BUS_COLUMNS, BUS_TYPE_CHOICES, check_case, check_table, missing_parts,
+                    name_list)
+from engine import DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Message, Settings, plural, run_power_flow
+from report import save_report
+from ui.add_dialog import ELEMENT_WORDS, AddElementDialog
 from ui.messages_panel import MessagesPanel
 from ui.plots import ProfilePlots
+from ui.sensitivity_panel import SensitivityPanel
 from ui.summary import SummaryPanel
 from ui.table_model import DataFrameModel, DataFrameView
 from ui.theme import BAD, GOOD, WARN
@@ -23,12 +28,31 @@ from ui.theme import BAD, GOOD, WARN
 INPUT_TABLES = ["Node", "ExternalGrid", "Generator", "Load", "Shunt", "Line", "Transformer"]
 
 # Columns that cannot be edited: ids; bus names (other tables refer to them);
-# Node's bus_type and node_type (the solver works the bus types out from the elements).
+# Node's bus_type and node_type (the solver works the bus types out from the elements;
+# bus_type_override changes the type of a bus).
 READ_ONLY_COLUMNS = {"id"}
 READ_ONLY_BY_TABLE = {"Node": {"name", "bus_type", "node_type"}}
-BUS_REFERENCE_COLUMNS = ["node", "from_node", "to_node", "hv_node", "lv_node"]
-BUS_TYPE_TEXT = {"slack": "Slack", "pv": "PV", "pq": "PQ"}
-STATUS_TEXT = {"over": "Overvoltage", "under": "Undervoltage", "ok": ""}
+# The tables list physical elements. What type a bus has in a run follows from them.
+TABLE_TOOLTIPS = {
+    "Node": "Buses. bus_type_override sets the type of a bus: auto (from its elements), slack, pv or pq.",
+    "ExternalGrid": "Connections to another network. The first one in each island is the slack, the others are PQ\n"
+                    "with their p_mw and q_mvar. Change this with bus_type_override in the Node table.",
+    "Generator": "Physical generators. A bus with a generator in service is PV, unless bus_type_override says\n"
+                 "otherwise. As PQ, the generator supplies p_mw and q_mvar.",
+    "Load": "Physical loads. They don't decide the bus type.",
+    "Shunt": "Capacitors (q_mvar < 0) and reactors (q_mvar > 0).",
+}
+# Columns shown first (on screen only; the file keeps its order).
+FRONT_COLUMNS = {
+    "Node": ["name", "in_service", "bus_type_override"],
+    "ExternalGrid": ["name", "in_service", "node", "vm_pu", "va_degree", "p_mw", "q_mvar"],
+    "Generator": ["name", "in_service", "node", "p_mw", "vm_pu", "q_mvar"],
+}
+BUS_TYPE_TEXT = {"slack": "Slack", "pv": "PV", "pq": "PQ", "off": "–"}
+STATUS_TEXT = {"over": "Overvoltage", "under": "Undervoltage", "ok": "",
+               "off": "De-energised", "out": "Out of service"}
+BRANCH_STATUS_TEXT = {"over": "Overloaded", "ok": "", "off": "Not energised"}
+VIOLATION_TEXTS = [STATUS_TEXT["over"], STATUS_TEXT["under"]]
 VIOLATION_BACKGROUND = QColor("#ffcdd2")   # light red behind |V| and status of a violating bus
 
 BADGE_STYLE = "QLabel {{ background: {bg}; color: white; font-weight: bold; padding: 2px 10px; border-radius: 3px; }}"
@@ -62,12 +86,38 @@ class PowerFlowWorker(QThread):
             self.crashed.emit(traceback.format_exc())
 
 
+class NewCaseDialog(QDialog):
+    """Asks for the name, MVA base and frequency of a new case."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("New case")
+        self.name_edit = QLineEdit("New case")
+        self.base_mva = QDoubleSpinBox()
+        self.base_mva.setRange(0.001, 1e6)
+        self.base_mva.setValue(100)
+        self.f_hz = QComboBox()
+        self.f_hz.addItems(["50", "60"])
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form = QFormLayout(self)
+        form.addRow("Name", self.name_edit)
+        form.addRow("Base power (MVA)", self.base_mva)
+        form.addRow("Frequency (Hz)", self.f_hz)
+        form.addRow(buttons)
+
+    def values(self):
+        return self.name_edit.text().strip() or "New case", self.base_mva.value(), float(self.f_hz.currentText())
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.tables = None        # the open case, {table name: DataFrame}
         self.case_path = None
         self.result = None        # the last PowerFlowResult
+        self.last_settings = None   # the Settings of that run
         self.worker = None
         self.modified = False          # the case was edited since it was opened
         self._pending_dialog = None   # error dialog to show once a run has finished
@@ -91,6 +141,18 @@ class MainWindow(QMainWindow):
         self.open_action.setShortcut(QKeySequence.StandardKey.Open)
         self.open_action.triggered.connect(self.open_case_dialog)
 
+        self.new_action = QAction("&New case…", self)
+        self.new_action.setShortcut(QKeySequence.StandardKey.New)
+        self.new_action.triggered.connect(self.new_case_dialog)
+
+        self.save_action = QAction("&Save case as…", self)
+        self.save_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.save_action.triggered.connect(self.save_case_dialog)
+
+        self.report_action = QAction("Save &report…", self)
+        self.report_action.setShortcut(QKeySequence("Ctrl+P"))
+        self.report_action.triggered.connect(self.save_report_dialog)
+
         self.run_action = QAction("&Run power flow", self)
         self.run_action.setShortcuts([QKeySequence("F5"), QKeySequence("Ctrl+R")])
         self.run_action.triggered.connect(self.run_power_flow)
@@ -102,7 +164,11 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self):
         file_menu = self.menuBar().addMenu("&File")
+        file_menu.addAction(self.new_action)
         file_menu.addAction(self.open_action)
+        file_menu.addAction(self.save_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.report_action)
         file_menu.addSeparator()
         file_menu.addAction(self.exit_action)
 
@@ -133,19 +199,24 @@ class MainWindow(QMainWindow):
 
         self.case_tabs = QTabWidget()
         self.input_models = {}
+        self.input_views = {}
         bus_names = lambda: list(self.tables["Node"]["name"])
         for name in INPUT_TABLES:
             read_only = READ_ONLY_COLUMNS | READ_ONLY_BY_TABLE.get(name, set())
             model = DataFrameModel(
                 editable=lambda column, read_only=read_only: column not in read_only,
-                choices={**{c: bus_names for c in BUS_REFERENCE_COLUMNS}, "tap_side": lambda: ["hv", "lv"]},
+                choices={**{c: bus_names for c in BUS_COLUMNS}, "tap_side": lambda: ["hv", "lv"],
+                         "bus_type_override": lambda: BUS_TYPE_CHOICES},
             )
             model.edited.connect(lambda row, column, old, new, table=name:
                                  self._on_edit(table, row, column, old, new))
             model.edit_rejected.connect(lambda reason, table=name:
                                         self.messages.add("error", f"{table}: {reason}"))
             self.input_models[name] = model
-            self.case_tabs.addTab(DataFrameView(model, front_columns=["name", "in_service"]), name)
+            view = DataFrameView(model, front_columns=FRONT_COLUMNS.get(name, ["name", "in_service"]))
+            self.input_views[name] = view
+            self.case_tabs.addTab(view, name)
+            self.case_tabs.setTabToolTip(self.case_tabs.count() - 1, TABLE_TOOLTIPS.get(name, ""))
 
         placeholder = QLabel("Open a case with File → Open case (Ctrl+O),\n"
                              "or drop a JSON case file on this window.")
@@ -154,14 +225,28 @@ class MainWindow(QMainWindow):
 
         hint = QLabel("Double-click a cell to edit it. Grey columns can't be edited.")
         hint.setObjectName("muted")
+        hint.setWordWrap(True)
 
         self.case_stack = QStackedWidget()
         self.case_stack.addWidget(placeholder)     # page 0: nothing open
         self.case_stack.addWidget(self.case_tabs)  # page 1: the tables
 
+        self.add_button = QPushButton("Add…")
+        self.add_button.clicked.connect(self.add_element)
+        self.delete_button = QPushButton("Delete")
+        self.delete_button.clicked.connect(self.delete_elements)
+        delete_key = QShortcut(QKeySequence.StandardKey.Delete, self.case_tabs)
+        delete_key.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        delete_key.activated.connect(self.delete_elements)
+        self.case_tabs.currentChanged.connect(lambda: self._update_element_buttons())
+        buttons = QHBoxLayout()
+        buttons.addWidget(hint, stretch=1)
+        buttons.addWidget(self.add_button)
+        buttons.addWidget(self.delete_button)
+
         layout = QVBoxLayout(box)
         layout.addWidget(self.case_stack)
-        layout.addWidget(hint)
+        layout.addLayout(buttons)
         return box
 
     def _build_right_side(self):
@@ -181,13 +266,16 @@ class MainWindow(QMainWindow):
         self.tol_edit = QLineEdit(f"{defaults.tol_pu:g}".replace("e-0", "e-"))   # "1e-6", not "1e-06"
         self.tol_edit.setToolTip("Convergence limit for the largest power mismatch, in pu (e.g. 1e-6).")
         self.tol_edit.textChanged.connect(lambda: self.tol_edit.setStyleSheet(""))
-        form.addRow("Tolerance (pu)", self.tol_edit)
 
         self.iter_spin = QSpinBox()
         self.iter_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)   # type, or use the arrow keys
         self.iter_spin.setRange(1, 1000)
         self.iter_spin.setValue(defaults.max_iter)
-        form.addRow("Max iterations", self.iter_spin)
+        stop_row = QHBoxLayout()
+        stop_row.addWidget(self.tol_edit, stretch=1)
+        stop_row.addWidget(QLabel("Max iterations"))
+        stop_row.addWidget(self.iter_spin, stretch=1)
+        form.addRow("Tolerance (pu)", stop_row)
 
         # Voltage limits: each bus's own limits from the case, or one manual pair for every bus.
         self.limits_combo = QComboBox()
@@ -216,6 +304,16 @@ class MainWindow(QMainWindow):
         limits_row.addStretch()
         form.addRow("Voltage limits (pu)", limits_row)
 
+        self.auto_slack_check = QCheckBox("Pick a slack automatically in islands without one")
+        self.auto_slack_check.setToolTip("An island with a generator but no slack is not solved by default.\n"
+                                         "With this on, the bus of its largest generator becomes the slack.")
+        form.addRow("Islands", self.auto_slack_check)
+
+        self.q_limits_check = QCheckBox("Keep generators within min_q_mvar and max_q_mvar")
+        self.q_limits_check.setToolTip("A PV bus that would pass a limit becomes PQ with Q fixed at that limit, and goes\n"
+                                       "back to PV when its voltage allows it. The network is solved again after each change.")
+        form.addRow("Q limits", self.q_limits_check)
+
         self.run_button = QPushButton("Run power flow (F5)")
         self.run_button.setObjectName("primary")
         self.run_button.clicked.connect(self.run_power_flow)
@@ -228,14 +326,23 @@ class MainWindow(QMainWindow):
 
         # Summary
         self.summary = SummaryPanel()
-        self.result_tabs.addTab(self.summary, "Summary")
+        summary_scroll = QScrollArea()            # scrolls when the window is too low for all the tiles
+        summary_scroll.setWidgetResizable(True)
+        summary_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        summary_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        summary_scroll.setWidget(self.summary)
+        self.summary.setAutoFillBackground(False)               # keep the white of the box behind it
+        summary_scroll.viewport().setAutoFillBackground(False)
+        self.result_tabs.addTab(summary_scroll, "Summary")
 
         # Buses, with a filter for voltage violations
         self.bus_results = None     # full bus table of the last run; the model may show a filtered part
         self.bus_model = DataFrameModel(
-            headers={"bus": "Bus", "type": "Type", "vm_pu": "|V| (pu)", "va_degree": "Angle (°)",
+            headers={"bus": "Bus", "type": "Type used", "vm_pu": "|V| (pu)", "va_degree": "Angle (°)",
+                     "p_gen_mw": "P gen (MW)", "q_gen_mvar": "Q gen (MVAr)",
                      "vmin_pu": "Vmin", "vmax_pu": "Vmax", "status": "Status"},
-            formats={"vm_pu": "{:.4f}", "va_degree": "{:.4f}", "vmin_pu": "{:.3f}", "vmax_pu": "{:.3f}"},
+            formats={"vm_pu": "{:.4f}", "va_degree": "{:.4f}", "vmin_pu": "{:.3f}", "vmax_pu": "{:.3f}",
+                     "p_gen_mw": "{:.2f}", "q_gen_mvar": "{:.2f}"},
             background=self._bus_background,
         )
         self.violations_only = QCheckBox("Show violations only")
@@ -247,13 +354,44 @@ class MainWindow(QMainWindow):
         buses_layout.addWidget(DataFrameView(self.bus_model, stretch_last=False))
         self.result_tabs.addTab(buses_page, "Buses")
 
+        # Lines and transformers, with a filter for overloads
+        self.branch_results = None
+        self.branch_model = DataFrameModel(
+            headers={"branch": "Branch", "from_bus": "From", "to_bus": "To", "loading_percent": "Loading (%)",
+                     "status": "Status", "p_from_mw": "P from (MW)", "q_from_mvar": "Q from (MVAr)",
+                     "p_to_mw": "P to (MW)", "q_to_mvar": "Q to (MVAr)", "p_loss_mw": "P loss (MW)",
+                     "q_loss_mvar": "Q loss (MVAr)", "i_from_ka": "I from (kA)", "i_to_ka": "I to (kA)"},
+            formats={"loading_percent": "{:.1f}", "p_from_mw": "{:.2f}", "q_from_mvar": "{:.2f}",
+                     "p_to_mw": "{:.2f}", "q_to_mvar": "{:.2f}", "p_loss_mw": "{:.3f}", "q_loss_mvar": "{:.3f}",
+                     "i_from_ka": "{:.4f}", "i_to_ka": "{:.4f}"},
+            background=self._branch_background,
+        )
+        self.overloads_only = QCheckBox("Show overloads only")
+        self.overloads_only.toggled.connect(self._fill_branch_table)
+        branches_hint = QLabel("Positive P and Q flow into the branch. From is the HV side of a transformer.")
+        branches_hint.setObjectName("muted")
+        branches_top = QHBoxLayout()
+        branches_top.addWidget(self.overloads_only)
+        branches_top.addStretch()
+        branches_top.addWidget(branches_hint)
+        branches_page = QWidget()
+        branches_layout = QVBoxLayout(branches_page)
+        branches_layout.setContentsMargins(4, 4, 4, 4)
+        branches_layout.addLayout(branches_top)
+        branches_layout.addWidget(DataFrameView(self.branch_model, stretch_last=False))
+        self.result_tabs.addTab(branches_page, "Branches")
+
         # |V| and angle profiles
         self.plots = ProfilePlots()
         self.result_tabs.addTab(self.plots, "Profiles")
 
+        # Voltage sensitivities, from the Jacobian at the solution
+        self.sensitivity = SensitivityPanel()
+        self.result_tabs.addTab(self.sensitivity, "Sensitivity")
+
         # Convergence: largest mismatch at each iteration
         self.convergence_model = DataFrameModel(
-            headers={"iteration": "Iteration", "max_mismatch_pu": "Max mismatch (pu)"},
+            headers={"solve": "Solve", "iteration": "Iteration", "max_mismatch_pu": "Max mismatch (pu)"},
             formats={"max_mismatch_pu": "{:.3e}"},
         )
         self.result_tabs.addTab(DataFrameView(self.convergence_model, stretch_last=False), "Convergence")
@@ -291,6 +429,18 @@ class MainWindow(QMainWindow):
         self.run_action.setEnabled(can_run)
         self.run_button.setEnabled(can_run)
         self.open_action.setEnabled(not running)
+        self.new_action.setEnabled(not running)
+        self.save_action.setEnabled(self.tables is not None)
+        self.report_action.setEnabled(self.result is not None and not running)
+        self._update_element_buttons()
+
+    def _update_element_buttons(self):
+        """The Add and Delete buttons name the kind of element in the open tab."""
+        word = ELEMENT_WORDS[INPUT_TABLES[self.case_tabs.currentIndex()]]
+        self.add_button.setText(f"Add {word}…")
+        self.delete_button.setText(f"Delete {word}")
+        self.add_button.setEnabled(self.tables is not None)
+        self.delete_button.setEnabled(self.tables is not None)
 
     # ------------------------------------------------------------------ case
     def open_case_dialog(self):
@@ -300,6 +450,8 @@ class MainWindow(QMainWindow):
             self.open_case(path)
 
     def open_case(self, path):
+        if not self._may_discard_changes():
+            return
         path = Path(path)
         try:
             tables = load_case(path)
@@ -307,31 +459,112 @@ class MainWindow(QMainWindow):
             self._report_error("Could not open case", f"Could not read {path.name}: {error}")
             return
 
-        missing = [name for name in ["Network"] + INPUT_TABLES if name not in tables]
+        missing = missing_parts(tables)
         if missing:
             self._report_error("Could not open case",
-                               f"{path.name} is missing these tables: {', '.join(missing)}.")
+                               f"{path.name} is not a complete case file. " + " ".join(missing))
             return
 
+        self.store.setValue("last_folder", str(path.parent))
+        self._show_case(tables, path)
+        self.messages.add("info", f"Opened {path.name}: {tables['Network']['name'][0]}, "
+                                  f"{len(tables['Node'])} buses, {len(tables['Line'])} lines, "
+                                  f"{len(tables['Transformer'])} transformers.")
+        self.messages.add_messages([Message(level, text) for level, text in check_case(tables)])
+
+    def _show_case(self, tables, path):
+        """Make `tables` the open case. path is None for a new case that has no file yet."""
+        add_optional_columns(tables)
         self.tables = tables
         self.case_path = path
         self.modified = False
-        self.store.setValue("last_folder", str(path.parent))
-
         for name in INPUT_TABLES:
-            self.input_models[name].set_dataframe(tables[name])
-            self.case_tabs.setTabText(INPUT_TABLES.index(name), f"{name} ({len(tables[name])})")
+            self._show_table(name)
         self.case_stack.setCurrentIndex(1)
-
-        case_name = str(tables["Network"]["name"][0])
-        n_buses = len(tables["Node"])
         self._update_title()
-        self.case_label.setText(f"{case_name} · {n_buses} buses · {path.name}")
-        self.messages.add("info", f"Opened {path.name}: {case_name}, {n_buses} buses, "
-                                  f"{len(tables['Line'])} lines, {len(tables['Transformer'])} transformers.")
-
         self.show_result(None)   # results of the previous case no longer apply
         self._update_actions()
+
+    def _show_table(self, name):
+        """Show a table of the case again after rows were added or deleted."""
+        self.input_models[name].set_dataframe(self.tables[name])
+        self.case_tabs.setTabText(INPUT_TABLES.index(name), f"{name} ({len(self.tables[name])})")
+
+    def new_case_dialog(self):
+        if not self._may_discard_changes():
+            return
+        dialog = NewCaseDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._show_case(empty_case(*dialog.values()), None)
+        self.messages.add("info", f"New case: {self.tables['Network']['name'][0]}. Add the buses first, "
+                                  f"then the elements connected to them.")
+
+    def save_case_dialog(self):
+        """Save the case to a new JSON file. Returns True if it was saved."""
+        if self.tables is None:
+            return False
+        name = self.case_path.stem if self.case_path else str(self.tables["Network"]["name"][0])
+        if self.modified and not name.endswith("_edited") and self.case_path:
+            name += "_edited"        # so that the original case is not overwritten by accident
+        path, _ = QFileDialog.getSaveFileName(self, "Save case as", str(Path(self._start_folder()) / f"{name}.json"),
+                                              "JSON case files (*.json)")
+        return bool(path) and self.save_case(path)
+
+    def save_case(self, path):
+        path = Path(path)
+        if path.suffix.lower() != ".json":
+            path = path.with_name(path.name + ".json")
+        had_results = any(name.startswith("Result_") for name in self.tables)
+        try:
+            save_case(self.tables, path, keep_results=not self.modified)
+        except Exception as error:
+            self._report_error("Could not save case", f"Could not write {path.name}: {error}")
+            return False
+        note = (" The reference results of the original case were left out, because the case was edited."
+                if had_results and self.modified else "")
+        if self.modified:            # from now on this is an edited case, without reference results
+            self.tables = {name: df for name, df in self.tables.items() if not name.startswith("Result_")}
+        self.case_path = path
+        self.modified = False
+        self.store.setValue("last_folder", str(path.parent))
+        self._update_title()
+        self.messages.add("info", f"Saved {path.name}.{note}")
+        return True
+
+    def save_report_dialog(self):
+        """Save the results of the last run as an HTML file."""
+        if self.result is None:
+            return
+        name = f"{self.result.case_name or 'power flow'} report.html"
+        path, _ = QFileDialog.getSaveFileName(self, "Save report", str(Path(self._start_folder()) / name),
+                                              "HTML files (*.html)")
+        if path:
+            self.save_report(path)
+
+    def save_report(self, path):
+        path = Path(path)
+        if path.suffix.lower() != ".html":
+            path = path.with_name(path.name + ".html")
+        note = ("The case was edited after this run, so the results don't include the latest changes."
+                if self.stale_badge.isVisible() else "")
+        try:
+            save_report(path, self.result, self.last_settings, self.plots.png(), note)
+        except OSError as error:
+            self._report_error("Could not save the report", f"Could not write {path.name}: {error}")
+            return
+        self.messages.add("info", f"Saved {path.name}. It opens in a browser, where it can be printed to PDF.")
+
+    def _may_discard_changes(self):
+        """Ask about unsaved changes. True if the open case may be closed."""
+        if not self.modified:
+            return True
+        buttons = QMessageBox.StandardButton
+        answer = self._ask("The case has unsaved changes. Save them?",
+                           buttons.Save | buttons.Discard | buttons.Cancel)
+        if answer == buttons.Save:
+            return self.save_case_dialog()
+        return answer == buttons.Discard
 
     def _start_folder(self):
         folder = self.store.value("last_folder", "")
@@ -358,7 +591,9 @@ class MainWindow(QMainWindow):
         if tol > 1e-3:
             self.messages.add("warning", f"Tolerance {tol:g} pu is loose; the results may be inaccurate.")
 
-        settings = Settings(tol_pu=tol, max_iter=self.iter_spin.value())
+        settings = Settings(tol_pu=tol, max_iter=self.iter_spin.value(),
+                            auto_slack=self.auto_slack_check.isChecked(),
+                            enforce_q_limits=self.q_limits_check.isChecked())
         if self.limits_combo.currentText() == "Manual":
             vmin, vmax = self.vmin_spin.value(), self.vmax_spin.value()
             if vmin >= vmax:
@@ -383,11 +618,6 @@ class MainWindow(QMainWindow):
         if settings is None:
             return
 
-        off = self.tables["Node"].loc[~self.tables["Node"]["in_service"].astype(bool), "name"]
-        if len(off):
-            self.messages.add("warning", f"{', '.join(off)} out of service, but the engine doesn't handle "
-                                         f"buses out of service yet, so they are solved as in service.")
-
         # The worker gets its own copy, so the tables can be edited while it runs.
         tables = {name: df.copy() for name, df in self.tables.items()}
         self.worker = PowerFlowWorker(tables, settings, self)
@@ -395,6 +625,7 @@ class MainWindow(QMainWindow):
         self.worker.crashed.connect(self._on_crash)
         self.worker.finished.connect(self._on_worker_finished)
 
+        self.last_settings = settings        # the report says which settings the results belong to
         self._set_badge("RUNNING…", f"tolerance {settings.tol_pu:g} pu, "
                                     f"max {settings.max_iter} iterations")
         QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
@@ -410,10 +641,6 @@ class MainWindow(QMainWindow):
 
     def _on_crash(self, trace):
         last_line = trace.strip().splitlines()[-1]
-        if "Singular matrix" in last_line:
-            # Until the engine detects islands, a bus cut off from the rest makes the Jacobian singular.
-            last_line = ("The Jacobian is singular. Most likely a bus or a group of buses is cut off "
-                         "from the network (an island), which the engine doesn't handle yet.")
         self.messages.add("error", f"Internal error: {last_line}")
         self.show_result(None)
         self._set_badge("NOT SOLVED", "internal error, see Messages")
@@ -442,8 +669,11 @@ class MainWindow(QMainWindow):
         self.alarm_badge.hide()
         self.stale_badge.hide()
         self.bus_results = None
+        self.branch_results = None
         self._fill_bus_table()
+        self._fill_branch_table()
         self.plots.show_result(result)     # clears itself unless the result converged
+        self.sensitivity.show_result(result)
 
         if result is None:
             self.summary.clear()
@@ -461,10 +691,11 @@ class MainWindow(QMainWindow):
 
         time_ms = result.total_time_s * 1000
         if result.mismatch_history:
-            self.convergence_model.set_dataframe(pd.DataFrame({
-                "iteration": range(len(result.mismatch_history)),
-                "max_mismatch_pu": result.mismatch_history,
-            }))
+            history = pd.DataFrame({"solve": result.history_solve, "max_mismatch_pu": result.mismatch_history})
+            history.insert(1, "iteration", history.groupby("solve").cumcount())   # counted from 0 in each solve
+            if result.n_solves == 1:
+                history = history.drop(columns="solve")
+            self.convergence_model.set_dataframe(history)
             detail = (f"{plural(result.iterations, 'iteration')} · max mismatch "
                       f"{result.max_mismatch_pu:.2e} pu · {time_ms:.0f} ms")
         else:
@@ -476,8 +707,11 @@ class MainWindow(QMainWindow):
             return   # no bus results, losses or plots for a solution that did not converge
 
         buses = result.bus_table()
-        buses["type"] = buses["type"].map(BUS_TYPE_TEXT)
+        buses["type"] = [BUS_TYPE_TEXT[kind] + (f" (at Q{limit})" if limit else "")
+                         for kind, limit in zip(buses["type"], result.q_limit)]
         buses["status"] = buses["status"].map(STATUS_TEXT)
+        buses = buses[["bus", "type", "vm_pu", "va_degree", "status", "p_gen_mw", "q_gen_mvar",
+                       "vmin_pu", "vmax_pu"]]          # the status next to the voltage
         over, under = result.count_violations()
         if over or under:
             self.alarm_badge.setText(f"⚠ {over + under} VOLTAGE VIOLATION{'S' if over + under > 1 else ''}")
@@ -485,6 +719,13 @@ class MainWindow(QMainWindow):
 
         self.bus_results = buses
         self._fill_bus_table()
+
+        branches = result.branch_flows.copy()
+        branches["status"] = branches["status"].map(BRANCH_STATUS_TEXT)
+        self.branch_results = branches[["branch", "from_bus", "to_bus", "loading_percent", "status",
+                                        "p_from_mw", "q_from_mvar", "p_to_mw", "q_to_mvar",
+                                        "p_loss_mw", "q_loss_mvar", "i_from_ka", "i_to_ka"]]
+        self._fill_branch_table()
 
     # ------------------------------------------------------------------ editing
     def _on_edit(self, table, row, column, old, new):
@@ -494,16 +735,96 @@ class MainWindow(QMainWindow):
         if column == "in_service":
             state = "put back in service" if new else "taken out of service"
             self.messages.add("info", f"{element} {state}.")
-            if table == "Node" and not new:
-                self.messages.add("warning", f"{element}: the engine doesn't handle buses out of "
-                                             f"service yet, so it will still be solved as in service.")
         else:
             self.messages.add("info", f"{element}: {column} changed from {old} to {new}.")
 
+        # Say straight away if the new value is wrong or unusual.
+        for level, text in check_table(table, df.iloc[[row]], self._base_kv()):
+            self.messages.add(level, text)
+        self._case_changed()
+
+    def _case_changed(self):
         self.modified = True
         self._update_title()
         if self.result is not None:
             self.stale_badge.show()
+
+    def _base_kv(self):
+        """{bus name: base voltage}, which the checks need."""
+        return dict(zip(self.tables["Node"]["name"], self.tables["Node"]["base_kv"]))
+
+    def _selected_rows(self, table):
+        """Rows of the DataFrame with a selected cell, in order."""
+        view = self.input_views[table]
+        return sorted({view.proxy.mapToSource(index).row() for index in view.selectedIndexes()})
+
+    def add_element(self):
+        """Add a row to the table in the open tab."""
+        table = INPUT_TABLES[self.case_tabs.currentIndex()]
+        if table != "Node" and len(self.tables["Node"]) == 0:
+            self._report_error("Add a bus first", "The case has no buses yet. Add a bus before adding elements.")
+            return
+        model = self.input_models[table]
+        rows = self._selected_rows(table)
+        df = self.tables[table]
+        template = df.iloc[rows[0]].to_dict() if len(rows) else None     # start from the selected row
+        dialog = AddElementDialog(table, self.tables, model.choices, template, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.insert_row(table, dialog.row)
+            for text in dialog.warnings:
+                self.messages.add("warning", text)
+
+    def insert_row(self, table, row):
+        df = self.tables[table]
+        new = pd.DataFrame([row], columns=df.columns)
+        self.tables[table] = new if len(df) == 0 else pd.concat([df, new], ignore_index=True)
+        self._show_table(table)
+        view = self.input_views[table]
+        view.scrollTo(view.proxy.mapFromSource(self.input_models[table].index(len(df), 0)))
+        where = " – ".join(str(row[c]) for c in BUS_COLUMNS if c in row)
+        self.messages.add("info", f"Added {row['name']}{f' at {where}' if where else ''}.")
+        self._case_changed()
+
+    def delete_elements(self):
+        """Delete the selected rows. A bus takes everything connected to it along (after asking)."""
+        table = INPUT_TABLES[self.case_tabs.currentIndex()]
+        rows = self._selected_rows(table) if self.tables is not None else []
+        if not rows:
+            self.messages.add("warning", f"Select the {ELEMENT_WORDS[table]} to delete first.")
+            return
+        doomed = {table: rows}                       # {table: rows to delete}
+        names = list(self.tables[table]["name"].iloc[rows])
+        text = f"Delete {name_list(names)}?"
+        if table == "Node":
+            attached = self._attached_elements(set(names))
+            doomed.update(attached)
+            if attached:
+                lines = [f"{other}: {name_list(self.tables[other]['name'].iloc[r], 10)}"
+                         for other, r in attached.items()]
+                text = (f"Delete {name_list(names)}, together with everything connected there?\n\n"
+                        + "\n".join(lines))
+        buttons = QMessageBox.StandardButton
+        if self._ask(text, buttons.Yes | buttons.Cancel) != buttons.Yes:
+            return
+        for name, r in doomed.items():
+            deleted = list(self.tables[name]["name"].iloc[r])
+            self.tables[name] = self.tables[name].drop(self.tables[name].index[r]).reset_index(drop=True)
+            self._show_table(name)
+            self.messages.add("info", f"Deleted from {name}: {name_list(deleted, 10)}.")
+        self._case_changed()
+
+    def _attached_elements(self, buses):
+        """{table: rows} of the elements connected to these buses."""
+        attached = {}
+        for name in INPUT_TABLES[1:]:
+            df = self.tables[name]
+            at_bus = pd.Series(False, index=df.index)
+            for column in BUS_COLUMNS:
+                if column in df.columns:
+                    at_bus |= df[column].isin(buses)
+            if at_bus.any():
+                attached[name] = [k for k, hit in enumerate(at_bus) if hit]
+        return attached
 
     def _update_title(self):
         if self.tables is None:
@@ -512,24 +833,48 @@ class MainWindow(QMainWindow):
         name = str(self.tables["Network"]["name"][0])
         star = " *" if self.modified else ""
         self.setWindowTitle(f"PowerFlow IQ – {name}{star}")
+        file_name = self.case_path.name if self.case_path else "not saved yet"
+        self.case_label.setText(f"{name} · {plural(len(self.tables['Node']), 'bus')} · {file_name}")
 
     def _fill_bus_table(self):
         """Show all buses, or only the violating ones when the filter is ticked."""
         buses = self.bus_results
-        n_violations = 0 if buses is None else int((buses["status"] != "").sum())
+        n_violations = 0 if buses is None else int(buses["status"].isin(VIOLATION_TEXTS).sum())
         self.violations_only.setText(f"Show violations only ({n_violations})")
         if buses is not None and self.violations_only.isChecked():
-            buses = buses[buses["status"] != ""].reset_index(drop=True)
+            buses = buses[buses["status"].isin(VIOLATION_TEXTS)].reset_index(drop=True)
         self.bus_model.set_dataframe(buses)
+
+    def _fill_branch_table(self):
+        """Show all branches, or only the overloaded ones when the filter is ticked."""
+        branches = self.branch_results
+        overloaded = BRANCH_STATUS_TEXT["over"]
+        n_over = 0 if branches is None else int((branches["status"] == overloaded).sum())
+        self.overloads_only.setText(f"Show overloads only ({n_over})")
+        if branches is not None and self.overloads_only.isChecked():
+            branches = branches[branches["status"] == overloaded].reset_index(drop=True)
+        self.branch_model.set_dataframe(branches)
+
+    def _branch_background(self, row, column):
+        """Light red behind the loading and status of an overloaded branch."""
+        df = self.branch_model.dataframe()
+        if column in ("loading_percent", "status") and df["status"].iat[row] == BRANCH_STATUS_TEXT["over"]:
+            return VIOLATION_BACKGROUND
+        return None
 
     def _bus_background(self, row, column):
         """Light red behind |V| and status of a bus outside its voltage limits."""
         df = self.bus_model.dataframe()
-        if column in ("vm_pu", "status") and df["status"].iat[row] != "":
+        if column in ("vm_pu", "status") and df["status"].iat[row] in VIOLATION_TEXTS:
             return VIOLATION_BACKGROUND
         return None
 
     # ------------------------------------------------------------------ helpers
+    def _ask(self, text, buttons):
+        """A question with the given buttons. Returns the button that was pressed."""
+        box = QMessageBox(QMessageBox.Icon.Question, "PowerFlow IQ", text, buttons, parent=self)
+        return QMessageBox.StandardButton(box.exec())
+
     def _report_error(self, title, text):
         self.messages.add("error", text)
         QMessageBox(QMessageBox.Icon.Warning, title, text, parent=self).exec()
@@ -550,5 +895,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self.worker is not None:
             self.worker.wait()     # a run cannot be stopped half way; let it finish
+        if not self._may_discard_changes():
+            event.ignore()
+            return
         self.store.setValue("geometry", self.saveGeometry())
         super().closeEvent(event)

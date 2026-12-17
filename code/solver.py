@@ -11,6 +11,13 @@ from scipy.sparse.linalg import MatrixRankWarning, spsolve
 # this many times its value at the start.
 DIVERGENCE_FACTOR = 1e4
 
+# Q limits: a limit or a set-point counts as passed only beyond this margin (pu), so that
+# rounding does not switch a bus back and forth.
+Q_MARGIN = 1e-5
+V_MARGIN = 1e-6
+MAX_SOLVES = 30           # stop switching after this many solves
+MAX_RETURNS = 3           # a bus may go back to PV this many times; after that it stays PQ
+
 
 def power_injections(Ybus, V_mag, V_ang):
     """Calculated P and Q injected at every bus (pu) for the given voltages."""
@@ -221,7 +228,7 @@ def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_i
         P_calc, Q_calc = power_injections(Ybus, V_mag, V_ang)
         mis = mismatch(P_spec, Q_spec, P_calc, Q_calc, non_slack, pq)
         timings["NR mismatch"] += perf_counter() - t
-        history.append(np.abs(mis).max())
+        history.append(np.abs(mis).max(initial=0.0))   # initial: 0 if there are no unknowns at all
 
         if history[-1] < tol:
             return V_mag, V_ang, it, True, history, timings
@@ -254,6 +261,82 @@ def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_i
         V_mag[pq] += dx[len(non_slack):]
 
     return best_V[0], best_V[1], it, False, history, timings      # not converged
+
+
+@dataclass
+class QLimitResult:
+    """What newton_raphson_q_limits did besides solving."""
+    bus_type: list           # types at the end: a PV bus at a limit is "pq"
+    at_limit: list           # per bus: "max", "min" or ""
+    switches: list           # (number of the solve, bus number, "max", "min" or "pv"), in order
+    solve_of: list           # for every entry of the mismatch history: which solve it belongs to
+    settled: bool            # False if it stopped at MAX_SOLVES with buses still switching
+
+
+def newton_raphson_q_limits(Ybus, bus_type, P_spec, Q_spec, Q_min, Q_max, V_mag, V_ang,
+                            tol=1e-8, max_iter=20):
+    """Newton-Raphson power flow in which the generators keep to their Q limits.
+
+    Q_min, Q_max: the lowest and highest Q that can be injected at each bus (pu), with the
+    loads of the bus already subtracted, so they compare directly with Q_calc.
+
+    1. Solve with newton_raphson.
+    2. Compare every bus that started as PV with its limits:
+       - PV and Q above Q_max or below Q_min: it becomes PQ, with Q fixed at that limit.
+       - PQ at Q_max and |V| above its set-point: it needs less Q than Q_max, so back to PV.
+       - PQ at Q_min and |V| below its set-point: it needs more Q than Q_min, so back to PV.
+    3. If any bus was switched, solve again from the voltages just found. Otherwise done.
+
+    Returns the same six values as newton_raphson (iterations, history and timings cover all
+    the solves), and a QLimitResult.
+    """
+    bus_type = list(bus_type)
+    Q_spec = Q_spec.copy()
+    V_set = V_mag.copy()                              # voltage set-points of the PV buses
+    pv_buses = [k for k, t in enumerate(bus_type) if t == "pv"]
+    at_limit = [""] * len(bus_type)
+    returns = [0] * len(bus_type)                     # how often each bus went back to PV
+    switches, solve_of, history, timings = [], [], [], {}
+    total_iterations = 0
+
+    for solve in range(1, MAX_SOLVES + 1):
+        V_mag, V_ang, iters, converged, new_history, new_timings = newton_raphson(
+            Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol, max_iter)
+        total_iterations += iters
+        history += new_history
+        solve_of += [solve] * len(new_history)
+        for part, seconds in new_timings.items():
+            timings[part] = timings.get(part, 0.0) + seconds
+        settled = True
+        if not converged:
+            break
+
+        _, Q_calc = power_injections(Ybus, V_mag, V_ang)
+        for k in pv_buses:
+            if bus_type[k] == "pv":
+                if Q_calc[k] > Q_max[k] + Q_MARGIN:
+                    bus_type[k], Q_spec[k], at_limit[k] = "pq", Q_max[k], "max"
+                elif Q_calc[k] < Q_min[k] - Q_MARGIN:
+                    bus_type[k], Q_spec[k], at_limit[k] = "pq", Q_min[k], "min"
+                else:
+                    continue
+                switches.append((solve, k, at_limit[k]))
+                settled = False
+            else:
+                above = V_mag[k] > V_set[k] + V_MARGIN
+                below = V_mag[k] < V_set[k] - V_MARGIN
+                if returns[k] < MAX_RETURNS and ((at_limit[k] == "max" and above)
+                                                 or (at_limit[k] == "min" and below)):
+                    bus_type[k], at_limit[k] = "pv", ""
+                    V_mag[k] = V_set[k]
+                    returns[k] += 1
+                    switches.append((solve, k, "pv"))
+                    settled = False
+        if settled:
+            break
+
+    return (V_mag, V_ang, total_iterations, converged, history, timings,
+            QLimitResult(bus_type, at_limit, switches, solve_of, settled))
 
 
 if __name__ == "__main__":

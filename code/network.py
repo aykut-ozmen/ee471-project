@@ -1,5 +1,9 @@
+from dataclasses import dataclass
+
 import numpy as np
 import scipy.sparse as sp
+
+from topology import buses_in_service, is_on
 
 
 def bus_index(tables):
@@ -7,27 +11,43 @@ def bus_index(tables):
     return {name: k for k, name in enumerate(tables["Node"]["name"])}
 
 
-def build_branch_ybus(tables, idx):
-    """Ybus with lines and transformers only, as a sparse matrix. Shunts are added separately."""
+@dataclass
+class Branch:
+    """A line or transformer in service, as a two-port between buses i and j (all in pu):
+
+        I_i = Yii * V_i + Yij * V_j        current flowing into the branch from bus i
+        I_j = Yji * V_i + Yjj * V_j        current flowing into the branch from bus j
+
+    The same four numbers are stamped into Ybus and used for the branch flows.
+    """
+    table: str               # "Line" or "Transformer"
+    row: int                 # row in that table
+    i: int                   # bus number of from_node / hv_node
+    j: int                   # bus number of to_node / lv_node
+    Yii: complex
+    Yij: complex
+    Yji: complex
+    Yjj: complex
+
+
+def branch_admittances(tables, idx):
+    """The four admittances of every line and transformer that conducts, as a list of Branch.
+
+    Left out: branches out of service, and branches with a bus out of service at either end.
+    """
     base_mva = tables["Network"]["base_mva"][0]
     f_hz = tables["Network"]["f_hz"][0]
     base_kv = dict(zip(tables["Node"]["name"], tables["Node"]["base_kv"]))
+    bus_on = buses_in_service(tables, idx)
+    branches = []
 
-    n = len(idx)
-    # Ybus is collected as a list of stamps (row, column, value) instead of a full n x n array.
-    rows, cols, vals = [], [], []
-
-    def stamp(r, c, value):
-        """Add value to Y[r, c]. Stamps on the same (r, c) are added up when the matrix is built."""
-        rows.append(r)
-        cols.append(c)
-        vals.append(value)
-
-    for line in tables["Line"].itertuples():
-        if not line.in_service:
+    for row, line in enumerate(tables["Line"].itertuples()):
+        if not is_on(line):
             continue
         i = idx[line.from_node]
         j = idx[line.to_node]
+        if not (bus_on[i] and bus_on[j]):
+            continue
 
         z_base = (base_kv[line.from_node] ** 2) / base_mva  # z_base of the from-bus in ohms
         z_pu = (line.r_ohm_per_km + 1j * line.x_ohm_per_km) * line.length_km / z_base
@@ -37,17 +57,17 @@ def build_branch_ybus(tables, idx):
                    1j * 2 * np.pi * f_hz * line.c_nf_per_km * 1e-9
         ) * line.length_km * z_base # total charging admittance in pu
 
-        # the four stamps
-        stamp(i, i, y_series + y_charge / 2)
-        stamp(j, j, y_series + y_charge / 2)
-        stamp(i, j, -y_series)
-        stamp(j, i, -y_series)
+        branches.append(Branch("Line", row, i, j,
+                               Yii=y_series + y_charge / 2, Yij=-y_series,
+                               Yji=-y_series, Yjj=y_series + y_charge / 2))
 
-    for tr in tables["Transformer"].itertuples():
-        if not tr.in_service:
+    for row, tr in enumerate(tables["Transformer"].itertuples()):
+        if not is_on(tr):
             continue
         h = idx[tr.hv_node]
         l = idx[tr.lv_node]
+        if not (bus_on[h] and bus_on[l]):
+            continue
         vb_hv = base_kv[tr.hv_node]
         vb_lv = base_kv[tr.lv_node]
 
@@ -80,15 +100,35 @@ def build_branch_ybus(tables, idx):
             y_shunt = 1 / (z_a + 2 * z_m)
 
         y_series = 1 / z_series
+        branches.append(Branch("Transformer", row, h, l,
+                               Yii=(y_series + y_shunt) / (abs(t) ** 2), Yij=-y_series / np.conj(t),
+                               Yji=-y_series / t, Yjj=y_series + y_shunt))
+
+    return branches
+
+
+def build_branch_ybus(branches, n):
+    """Ybus with lines and transformers only, as a sparse matrix. Shunts are added separately."""
+    # Ybus is collected as a list of stamps (row, column, value) instead of a full n x n array.
+    rows, cols, vals = [], [], []
+
+    def stamp(r, c, value):
+        """Add value to Y[r, c]. Stamps on the same (r, c) are added up when the matrix is built."""
+        rows.append(r)
+        cols.append(c)
+        vals.append(value)
+
+    for br in branches:
         # the four stamps
-        stamp(h, h, (y_series + y_shunt) / (abs(t) ** 2))
-        stamp(h, l, -y_series / np.conj(t))
-        stamp(l, h, -y_series / t)
-        stamp(l, l, y_series + y_shunt)
+        stamp(br.i, br.i, br.Yii)
+        stamp(br.i, br.j, br.Yij)
+        stamp(br.j, br.i, br.Yji)
+        stamp(br.j, br.j, br.Yjj)
 
     # Build the sparse matrix from the stamps. Converting to CSR adds up the stamps that
     # land on the same (r, c), exactly like += did. CSR is fast for Ybus @ V.
     return sp.coo_matrix((vals, (rows, cols)), shape=(n, n), dtype=complex).tocsr()
+
 
 def shunt_admittances(tables, idx):
     """Shunt admittance at each bus (pu), as a vector of length n."""
@@ -97,6 +137,8 @@ def shunt_admittances(tables, idx):
 
     y_sh = np.zeros(len(idx), dtype=complex)
     for sh in tables["Shunt"].itertuples():
+        if not is_on(sh):
+            continue
         k = idx[sh.node]
 
         # (S1 shunt formula, with sections and nom_u_kv)
@@ -106,46 +148,110 @@ def shunt_admittances(tables, idx):
     return y_sh
 
 
-def build_ybus(tables, idx):
-    """Full Ybus = branches + shunts on the diagonal. Returns both, as sparse matrices."""
-    Y_branch = build_branch_ybus(tables, idx)
+def build_ybus(tables, idx, branches=None):
+    """Full Ybus = branches + shunts on the diagonal. Returns both, as sparse matrices.
+
+    branches: the list from branch_admittances, if it was already worked out.
+    """
+    if branches is None:
+        branches = branch_admittances(tables, idx)
+    Y_branch = build_branch_ybus(branches, len(idx))
     Ybus = (Y_branch + sp.diags(shunt_admittances(tables, idx))).tocsr()
     return Ybus, Y_branch
 
-def bus_data(tables, idx):
-    """Bus types, scheduled injections (pu, generation positive) and start voltages."""
+
+def element_bus_types(tables, idx):
+    """Bus types from the elements alone: external grid = slack, generator = PV, the rest PQ.
+    The engine uses topology.assign_bus_types, which also handles islands and overrides."""
+    bus_type = ["pq"] * len(idx)
+    for g in tables["Generator"].itertuples():
+        bus_type[idx[g.node]] = "pv"
+    for eg in tables["ExternalGrid"].itertuples():
+        bus_type[idx[eg.node]] = "slack"
+    return bus_type
+
+
+def bus_loads(tables, idx):
+    """P and Q consumed by the loads of each bus (pu)."""
+    base_mva = tables["Network"]["base_mva"][0]
+    P_load = np.zeros(len(idx))
+    Q_load = np.zeros(len(idx))
+    for ld in tables["Load"].itertuples():
+        if is_on(ld):
+            P_load[idx[ld.node]] += ld.p_mw / base_mva
+            Q_load[idx[ld.node]] += ld.q_mvar / base_mva
+    return P_load, Q_load
+
+
+def bus_data(tables, idx, bus_type=None, loads=None):
+    """Bus types, scheduled injections (pu, generation positive) and start voltages.
+
+    bus_type: the types from topology.assign_bus_types. Without it, they come from the
+    elements alone.
+    loads: (P_load, Q_load) from bus_loads, if it was already worked out.
+    """
+    if bus_type is None:
+        bus_type = element_bus_types(tables, idx)
     base_mva = tables["Network"]["base_mva"][0]
     n = len(idx)
 
-    bus_type = ["pq"] * n
-    P_spec = np.zeros(n)
-    Q_spec = np.zeros(n)
+    # a load consumes, so its p and q (in pu) are subtracted from P_spec and Q_spec
+    P_load, Q_load = loads if loads is not None else bus_loads(tables, idx)
+    P_spec = -P_load
+    Q_spec = -Q_load
     V_mag = np.ones(n)    # flat start: 1 pu ...
     V_ang = np.zeros(n)   # ... and 0 rad
 
-    for ld in tables["Load"].itertuples():
-        k = idx[ld.node]
-        # a load consumes, so subtract its p and q (in pu) from P_spec[k] and Q_spec[k]
-        P_spec[k] -= ld.p_mw / base_mva
-        Q_spec[k] -= ld.q_mvar / base_mva
-
     for g in tables["Generator"].itertuples():
+        if not is_on(g):
+            continue
         k = idx[g.node]
-        bus_type[k] = "pv"
-        # bus k becomes "pv"; add the generator's p (pu) to P_spec[k];
+        # add the generator's p (pu) to P_spec[k]
         P_spec[k] += g.p_mw / base_mva
-        # its vm_pu becomes the voltage magnitude of bus k
-        V_mag[k] = g.vm_pu
+        # q_mvar (an optional column) is used only if bus k is "pq"; at a "pv" bus Q is a result
+        Q_spec[k] += getattr(g, "q_mvar", 0.0) / base_mva
+        # its vm_pu becomes the voltage magnitude of bus k, if the bus holds its voltage
+        if bus_type[k] in ("pv", "slack"):
+            V_mag[k] = g.vm_pu
 
     for eg in tables["ExternalGrid"].itertuples():
+        if not is_on(eg):
+            continue
         k = idx[eg.node]
-        bus_type[k] = "slack"
-        # bus k becomes "slack"; set V_mag[k] from vm_pu;
-        V_mag[k] = eg.vm_pu
+        # p_mw and q_mvar (optional columns) are used only if the grid is not the slack
+        P_spec[k] += getattr(eg, "p_mw", 0.0) / base_mva
+        Q_spec[k] += getattr(eg, "q_mvar", 0.0) / base_mva
+        if bus_type[k] in ("pv", "slack"):
+            V_mag[k] = eg.vm_pu
         # V_ang[k] from va_degree (converted to radians)
-        V_ang[k] = np.deg2rad(eg.va_degree)
+        if bus_type[k] == "slack":
+            V_ang[k] = np.deg2rad(eg.va_degree)
 
     return bus_type, P_spec, Q_spec, V_mag, V_ang
+
+
+def q_limits(tables, idx, Q_load):
+    """Lowest and highest Q that can be injected at each bus (pu), loads included.
+
+    Injected Q = generator Q - load Q, so the limits of a bus are the sums of its generators'
+    (and external grids') limits minus the Q of its loads. A bus without generators, or with
+    an empty limit, has no limit (-inf, +inf).
+    """
+    base_mva = tables["Network"]["base_mva"][0]
+    Q_min = np.zeros(len(idx))
+    Q_max = np.zeros(len(idx))
+    has_source = np.zeros(len(idx), dtype=bool)
+    for table in ("Generator", "ExternalGrid"):
+        for g in tables[table].itertuples():
+            if is_on(g):
+                k = idx[g.node]
+                has_source[k] = True
+                Q_min[k] += getattr(g, "min_q_mvar", np.nan) / base_mva
+                Q_max[k] += getattr(g, "max_q_mvar", np.nan) / base_mva
+    Q_min = np.where(has_source & ~np.isnan(Q_min), Q_min - Q_load, -np.inf)
+    Q_max = np.where(has_source & ~np.isnan(Q_max), Q_max - Q_load, np.inf)
+    return Q_min, Q_max
+
 
 if __name__ == "__main__":
     from pathlib import Path

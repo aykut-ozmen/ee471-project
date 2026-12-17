@@ -1,5 +1,6 @@
 """The Summary tab: the main numbers of a run as tiles."""
 
+import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QVBoxLayout, QWidget
 
@@ -35,6 +36,7 @@ class Tile(QFrame):
         self.value.setObjectName("tileValue")
         self.sub = QLabel()
         self.sub.setObjectName("tileSub")
+        self.sub.setWordWrap(True)
         for label in (self.value, self.sub):
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout = QVBoxLayout(self)
@@ -72,6 +74,11 @@ class SummaryPanel(QWidget):
                 self.tiles[key] = Tile(caption)
                 grid.addWidget(self.tiles[key], r, c)
 
+        for c in range(3):
+            grid.setColumnStretch(c, 1)          # three columns of the same width
+        self.tiles["loading"] = Tile("Highest branch loading")
+        grid.addWidget(self.tiles["loading"], len(layout_order), 0, 1, 3)
+
         self.footer = QLabel()
         self.footer.setObjectName("muted")
         self.footer.setWordWrap(True)
@@ -96,7 +103,9 @@ class SummaryPanel(QWidget):
         self.clear()
         t = self.tiles
         self.title.setText(result.case_name)
-        t["status"].set(status_text, colour=status_colour)
+        n_off = result.bus_types.count("off")
+        t["status"].set(status_text, f"{n_off} of {len(result.bus_types)} buses not supplied" if n_off else "",
+                        colour=status_colour)
 
         stages = stage_text(result.timings_s)
         timings = result.timings_s
@@ -110,14 +119,15 @@ class SummaryPanel(QWidget):
         t["time"].set(f"{result.total_time_s * 1000:.0f} ms", sub,
                       tooltip=f"Time by stage (ms): {stages}")
         if result.mismatch_history:
-            t["iterations"].set(str(result.iterations))
+            t["iterations"].set(str(result.iterations),
+                                f"in {result.n_solves} solves (Q limits)" if result.n_solves > 1 else "")
             t["mismatch"].set(f"{result.max_mismatch_pu:.2e}", "pu")
         if not result.converged:
             return
 
         t["p_loss"].set(f"{result.p_loss_mw:.3f}", "MW")
         t["q_loss"].set(f"{result.q_loss_mvar:.3f}", "MVAr")
-        k_min, k_max = result.vm_pu.argmin(), result.vm_pu.argmax()
+        k_min, k_max = np.nanargmin(result.vm_pu), np.nanargmax(result.vm_pu)   # NaN: bus not solved
         t["v_min"].set(f"{result.vm_pu[k_min]:.4f}", f"pu at {result.bus_names[k_min]}")
         t["v_max"].set(f"{result.vm_pu[k_max]:.4f}", f"pu at {result.bus_names[k_max]}")
 
@@ -126,6 +136,15 @@ class SummaryPanel(QWidget):
             t["violations"].set(str(over + under), f"{over} over · {under} under", colour=BAD)
         else:
             t["violations"].set("0", "all buses within limits", colour=GOOD)
+
+        flows = result.branch_flows
+        if flows["loading_percent"].notna().any():
+            top = flows.loc[flows["loading_percent"].idxmax()]
+            n_over = result.count_overloads()
+            t["loading"].set(f"{top['loading_percent']:.1f} %",
+                             f"{top['branch']}, {top['from_bus']} – {top['to_bus']} · "
+                             f"{n_over if n_over else 'no'} branch{'' if n_over == 1 else 'es'} above 100%",
+                             colour=BAD if n_over else GOOD)
 
         if result.limits_source == "manual":
             limits = f"manual, {result.vmin_pu[0]:.3f}–{result.vmax_pu[0]:.3f} pu for every bus"

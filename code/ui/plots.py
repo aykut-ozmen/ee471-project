@@ -1,5 +1,7 @@
 """|V| and angle profile plots (matplotlib inside the Qt window)."""
 
+from io import BytesIO
+
 import matplotlib
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
@@ -92,7 +94,7 @@ class ProfilePlots(QWidget):
         n = len(result.bus_names)
         x = np.arange(1, n + 1)
         vm, va = result.vm_pu, result.va_deg
-        violation = np.array([s != "ok" for s in result.voltage_status])
+        violation = np.array([s in ("over", "under") for s in result.voltage_status])
         marker = 3 if n <= 60 else 2
 
         ax = self.ax_v
@@ -125,7 +127,7 @@ class ProfilePlots(QWidget):
         self.hover_lines = [a.axvline(1, color=LIMIT_COLOUR, lw=0.8, visible=False, animated=True)
                             for a in (self.ax_v, self.ax_a)]
         self.hover_box = self.ax_v.annotate(
-            "", xy=(1, vm[0]), xytext=(12, -12), textcoords="offset points", va="top",
+            "", xy=(1, np.nanmax(vm)), xytext=(12, -12), textcoords="offset points", va="top",
             fontsize=7.5, visible=False, annotation_clip=False, zorder=10, animated=True,
             bbox=dict(boxstyle="round,pad=0.4", fc="white", ec="0.6", alpha=0.95))
         self.hover_artists = self.hover_lines + [self.hover_box]
@@ -134,6 +136,15 @@ class ProfilePlots(QWidget):
         self.toolbar.update()          # Home returns to this view
         self._update_layout()
         self.canvas.draw_idle()
+
+    def png(self):
+        """The plots as PNG bytes, for the report. None if there are no results."""
+        if self.result is None:
+            return None
+        self._hide_hover()
+        buffer = BytesIO()
+        self.figure.savefig(buffer, format="png", dpi=150)
+        return buffer.getvalue()
 
     def _update_layout(self):
         """Work out the margins so titles and labels fit (only needed when the content or size changes)."""
@@ -176,12 +187,19 @@ class ProfilePlots(QWidget):
 
         status = {"over": "  OVERVOLTAGE", "under": "  UNDERVOLTAGE"}.get(r.voltage_status[k], "")
         bus_type = {"slack": "Slack", "pv": "PV", "pq": "PQ"}.get(r.bus_types[k], r.bus_types[k])
-        self.hover_box.set_text(
-            f"{r.bus_names[k]} ({bus_type})\n"
-            f"|V| = {r.vm_pu[k]:.4f} pu{status}\n"
-            f"Angle = {r.va_deg[k]:.3f}°\n"
-            f"Limits {r.vmin_pu[k]:.3f}–{r.vmax_pu[k]:.3f} pu")
-        self.hover_box.xy = (k + 1, r.vm_pu[k])
+        if r.q_limit[k]:
+            bus_type += f", at Q{r.q_limit[k]}"
+        if np.isnan(r.vm_pu[k]):       # not solved: a gap in the plots
+            state = "out of service" if r.voltage_status[k] == "out" else "de-energised"
+            self.hover_box.set_text(f"{r.bus_names[k]}\n{state}")
+            self.hover_box.xy = (k + 1, np.nanmean(r.vm_pu))
+        else:
+            self.hover_box.set_text(
+                f"{r.bus_names[k]} ({bus_type})\n"
+                f"|V| = {r.vm_pu[k]:.4f} pu{status}\n"
+                f"Angle = {r.va_deg[k]:.3f}°\n"
+                f"Limits {r.vmin_pu[k]:.3f}–{r.vmax_pu[k]:.3f} pu")
+            self.hover_box.xy = (k + 1, r.vm_pu[k])
         # Open the box towards the middle so it is not cut off at the edges.
         right_half = k + 1 > len(r.bus_names) / 2
         self.hover_box.set_position((-12 if right_half else 12, -12))

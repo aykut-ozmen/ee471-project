@@ -10,6 +10,8 @@ For every case it reports:
 - the total active power losses (MW)
 - the total reactive power losses (MVAr)
 
+It also reports the P and Q of the generators, the flow and loading of every line and transformer, and the sensitivity of the voltages to P and Q injections. Networks that are split into islands, have several slack buses or have buses out of service are solved too.
+
 ## Running the program
 
 ### Windows executable
@@ -34,43 +36,59 @@ python main.py
 `python main.py ../cases/json/ieee14.json` opens a case straight away.
 
 ## Using the program
-1. **File → Open case** (Ctrl+O) opens a case file, for example `cases/json/ieee14.json`. A JSON file can also be dropped on the window.
+1. **Open or create a case**
+   - **File → Open case** (Ctrl+O) opens a case file, for example `cases/json/ieee14.json`. A JSON file can also be dropped on the window.
+   - **File → New case** (Ctrl+N) starts an empty case. Add the buses first, then the elements.
+   - **File → Save case as** (Ctrl+S) saves the case as JSON in the course's format. The reference results (`Result_...` tables) are left out of an edited case, because they belong to the original one.
 2. **Case data** shows the input tables, one tab per table (Node, ExternalGrid, Generator, Load, Shunt, Line, Transformer). Click a column header to sort. Ctrl+C copies the selected cells, ready to paste into Excel.
-   - **Editing:** double-click a cell (or start typing) to change it. Numbers are checked. Bus references (`node`, `from_node`, `hv_node`, ...) are picked from a list of the existing buses. Grey columns can't be edited: ids, bus names (other tables refer to them) and Node's `bus_type` and `node_type` (the solver works the bus types out from the elements).
-   - **In service:** tick or untick the checkbox of a bus, line or transformer. Lines and transformers out of service are left out of Ybus. Buses out of service are not handled by the engine yet; the Messages panel warns about them.
-   - Every change is logged in Messages, the window title gets a `*`, and an orange **OUT OF DATE** badge shows that the results no longer match the case until you run it again. Edits are not saved to the file yet.
+   - **Editing:** double-click a cell (or start typing) to change it. Bus references (`node`, `from_node`, `hv_node`, ...) are picked from a list of the existing buses. Grey columns can't be edited.
+   - **In service:** tick or untick the checkbox of any element. Taking a bus out of service also disconnects everything attached to it, but the attached elements keep their own checkboxes, so they come back with the bus.
+   - **Add** opens a dialog with the columns of the table. The values start from the selected row, or from typical defaults.
+   - **Delete** (or the Delete key) removes the selected elements after asking. Deleting a bus also deletes everything attached to it, and the question lists it all.
+   - **Bus type:** the tables list physical elements, and the type of each bus follows from them. `bus_type_override` in the Node table sets the type of a bus to slack, pv or pq instead.
+   - Every change is checked and logged in Messages, the window title gets a `*`, and an orange **OUT OF DATE** badge shows that the results no longer match the case until you run it again.
 3. **Newton-Raphson Solver:**
-   - **Tolerance (pu)** is the convergence limit for the largest power mismatch. The default is 1e-6 pu.
-   - **Max iterations** is the iteration limit.
+   - **Tolerance (pu)** is the convergence limit for the largest power mismatch. The default is 1e-6 pu. **Max iterations** is the iteration limit.
    - **Voltage limits (pu):** *From case* uses each bus's `min_vm_pu` and `max_vm_pu` from the case file (0.95–1.05 pu where the case has none). *Manual* applies the two values on the right to every bus.
-4. **Run power flow** (or F5) solves the case. The **Results** box has four tabs:
-   - **Summary:** tiles with the status, iterations, max mismatch, solution time, total P and Q losses, the lowest and highest |V|, and the number of voltage violations
-   - **Buses:** the type, |V|, angle and voltage limits of every bus. A bus outside its limits has its |V| and status (Overvoltage or Undervoltage) in red. *Show violations only* hides the other buses.
+   - **Islands:** an island with a generator but no slack is not solved. With this option, the bus of its largest generator becomes the slack.
+   - **Q limits:** keeps the generators within `min_q_mvar` and `max_q_mvar`. Off by default, as in the reference results.
+4. **Run power flow** (or F5) solves the case. The **Results** box has six tabs:
+   - **Summary:** tiles with the status, iterations, max mismatch, solution time, total P and Q losses, the lowest and highest |V|, the number of voltage violations, and the highest branch loading
+   - **Buses:** the type used, |V|, angle, generator P and Q, and voltage limits of every bus. A bus outside its limits has its |V| and status (Overvoltage or Undervoltage) in red. *Show violations only* hides the other buses.
+   - **Branches:** P and Q at both ends, losses, currents and loading of every line and transformer. Loadings above 100% are red. *Show overloads only* hides the others.
    - **Profiles:** |V| (with the limits) and angle plotted against the buses. Hover over a bus to read its values. The toolbar zooms, pans and saves the plot as PNG, PDF or SVG.
+   - **Sensitivity:** a heatmap of how |V| or the angle of each bus changes when another bus injects 1 MVAr or 1 MW more. Hover over a cell to read it. *Copy as table* copies the matrix for Excel.
    - **Convergence:** the largest mismatch at each iteration
-5. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations.
-6. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
+5. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF.
+6. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations.
+7. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
 
 ## Files in `code`
 
 | File | Contents |
 |---|---|
-| `case_io.py` | `load_case`: reads a JSON case into one pandas DataFrame per table |
-| `network.py` | `bus_index`, `build_branch_ybus`, `shunt_admittances`, `build_ybus`: network model and bus admittance matrix (sparse). `bus_data`: bus types, specified P and Q, starting voltages |
-| `solver.py` | `power_injections`, `mismatch`, `jacobian_pattern`, `jacobian_sparse`, `newton_raphson`: the polar Newton–Raphson solver. `jacobian` builds the same Jacobian element by element with the textbook loops; it is kept so that the self-check can compare the two |
-| `results.py` | `total_losses`, `bus_table`: post-processing of the solution |
-| `engine.py` | `run_power_flow(tables, settings)`: the one call between the calculation modules and the user interface. Returns a `PowerFlowResult` with the results, stage timings, voltage-limit check and messages |
+| `case_io.py` | `load_case`, `save_case`, `empty_case`: reading and writing JSON cases, one pandas DataFrame per table. Also the list of columns and their default values |
+| `checks.py` | `check_case`, `check_table`: errors and warnings about the input data, before a run and while editing |
+| `topology.py` | `find_islands`: groups of connected buses. `assign_bus_types`: slack, PV or PQ for every bus in this run |
+| `network.py` | `branch_admittances`: the four admittances of every line and transformer. `build_ybus`: bus admittance matrix (sparse). `bus_data`: specified P and Q, starting voltages. `q_limits`: generator Q limits per bus |
+| `solver.py` | `power_injections`, `mismatch`, `jacobian_pattern`, `jacobian_sparse`, `newton_raphson`: the polar Newton–Raphson solver. `newton_raphson_q_limits`: the same with generator Q limits. `jacobian` builds the same Jacobian element by element with the textbook loops; it is kept so that the self-check can compare the two |
+| `results.py` | `total_losses`, `branch_flows`, `bus_table`: post-processing of the solution |
+| `sensitivity.py` | `sensitivities`: the inverse of the Jacobian at the solution, split into its blocks |
+| `engine.py` | `run_power_flow(tables, settings)`: the one call between the calculation modules and the user interface. Returns a `PowerFlowResult` with the results, stage timings, limit checks and messages |
+| `report.py` | `save_report`: the HTML report |
 | `main.py` | Starts the program |
 | `ui/main_window.py` | Main window (PySide6) |
+| `ui/add_dialog.py` | Dialog for adding an element |
 | `ui/table_model.py` | Shows a DataFrame in a sortable, copyable, editable table |
 | `ui/messages_panel.py` | Messages panel |
 | `ui/plots.py` | \|V\| and angle profile plots |
+| `ui/sensitivity_panel.py` | Sensitivity tab (the heatmap) |
 | `ui/summary.py` | Summary tab (the tiles) |
 | `ui/theme.py` | Colours and stylesheet of the whole program |
 
-The calculation modules do not depend on the user interface. The user interface calls only `engine.run_power_flow`; the engine decides what the messages say and the user interface displays them.
+The calculation modules do not depend on the user interface. The user interface solves a case only through `engine.run_power_flow`; the engine decides what the messages say and the user interface displays them.
 
-Running `network.py`, `solver.py`, `results.py` or `engine.py` directly runs a check against the reference results stored in the five IEEE case files. `solver.py` also checks that `jacobian_sparse` gives the same matrix as `jacobian`.
+Running a calculation module directly (`python solver.py`, for example) runs its self-check. `network.py`, `solver.py` and `results.py` compare with the reference results stored in the five IEEE case files, branch flows included. `solver.py` also checks that `jacobian_sparse` gives the same matrix as `jacobian`, and `sensitivity.py` compares the sensitivities with full power flows.
 
 ## Modelling
 All quantities are converted to per unit:
@@ -92,10 +110,18 @@ All quantities are converted to per unit:
 
 **Ybus** is stored as a sparse matrix (scipy CSR). Each branch stamp is collected as (row, column, value), and stamps on the same position are added up when the matrix is built. In IEEE 300, 1118 of the 90,000 entries are nonzero (1.2%).
 
-**Bus types** are derived from the connected elements:
-- a bus with an external grid is the slack bus
-- a bus with a generator is a PV bus
+**Islands:** the buses are grouped by the lines and transformers in service (connected components of the network graph). Each island that has a slack is solved. They are solved together in one Newton–Raphson run, because no branch connects them and the Jacobian is block diagonal. An island without any source is de-energised.
+
+**Bus types** are worked out again for every run, island by island:
+- a bus with `bus_type_override` set gets that type
+- otherwise, the first external grid is the slack bus, unless another bus of the island was set to slack
+- any other bus with an external grid is a PQ bus, with the grid's `p_mw` and `q_mvar`
+- a bus with a generator in service is a PV bus
 - all other buses are PQ buses
+
+Several slack buses in one island are allowed, with a warning. Each one holds its own |V| and angle.
+
+**Generator Q limits** (optional): after a solution, a PV bus whose generators are outside their Q limits becomes a PQ bus with Q fixed at that limit. It goes back to PV if its voltage passes the set-point again (|V| above it at Qmax, below it at Qmin). The network is solved again after each change until nothing switches. The slack is never limited.
 
 **Newton–Raphson:**
 - The unknowns are the voltage angles of all non-slack buses and the voltage magnitudes of the PQ buses.
@@ -104,9 +130,15 @@ All quantities are converted to per unit:
 - The Jacobian is built only from the nonzero entries of Ybus: each J1–J4 formula is evaluated once for all of them, and the result is a sparse matrix. ∂P_i/∂θ_k and the other derivatives are zero unless buses i and k are connected, so J has the same pattern as Ybus (IEEE 300: 3736 entries of 280,900).
 - Where each value goes in J depends only on Ybus and the bus types, not on the voltages. `jacobian_pattern` works it out once per solve, and each iteration only computes the values. This is still the exact Newton–Raphson Jacobian, recomputed in every iteration.
 - Each iteration solves J · Δx = mismatch with a sparse LU factorisation (`scipy.sparse.linalg.spsolve`).
-- If it doesn't converge, it reports whether it diverged or only needs more iterations, and names the bus with the largest mismatch at the iteration that came closest to a solution. It stops early, as diverged, when the largest mismatch grows past 10⁴ times its starting value or J becomes singular after the first iteration. A J that is singular from the start means a bus or a group of buses has no path to the slack.
+- If it doesn't converge, it reports whether it diverged or only needs more iterations, and names the bus with the largest mismatch at the iteration that came closest to a solution. It stops early, as diverged, when the largest mismatch grows past 10⁴ times its starting value or J becomes singular after the first iteration.
 
 **Losses:** Ybus is kept in two parts, branches (lines and transformers) and shunts. The total branch loss is the sum of V · conj(Y_branch · V) over all buses.
+
+**Branch flows:** with the four admittances of a branch, I_i = Y_ii·V_i + Y_ij·V_j and S_i = V_i · conj(I_i), and the same for the other end. Powers are positive when they flow into the branch. The loading of a line is its larger end current over `max_i_ka`. The loading of a transformer is its larger winding current over its rated current, from `sn_mva`.
+
+**Sensitivities:** at the solution, [Δθ; Δ|V|] = J⁻¹ · [ΔP; ΔQ]. The blocks of J⁻¹ give ∂θ/∂P, ∂|V|/∂P and ∂|V|/∂Q without any extra power flow.
+
+**Extra columns:** besides the course's data format, the program uses `bus_type_override` (Node), `p_mw` and `q_mvar` (ExternalGrid, used when the grid is not the slack), `q_mvar` (Generator, used when its bus is PQ), and `in_service` in every element table. They are added when a case is opened, and saved only if they are used.
 
 ## Verification
 All five provided cases were solved from a flat start with tolerance 1e-8 pu.
@@ -121,7 +153,13 @@ All five provided cases were solved from a flat start with tolerance 1e-8 pu.
 | IEEE 118 | 4 | 133.170 | −228.032 |
 | IEEE 300 | 5 | 424.887 | 577.683 |
 
-With the sparse Ybus and Jacobian, IEEE 300 solves in about 10 ms in total (`python engine.py`), against about 160 ms with the dense matrices and element-by-element Jacobian of the first-review version.
+The branch flows, currents and loadings, and the P and Q of the generators and the slack, agree with the reference tables to better than 1e-6 MW, MVAr, kA and %.
+
+The following were checked against pandapower 3.5.6:
+- generator Q limits on IEEE 14, 30, 57 and 118: same voltages and losses. IEEE 300 does not converge with Q limits in either program.
+- 300 random combinations of line and transformer outages on IEEE 30 and 118, many of them with de-energised buses: both programs converge on the same cases, with voltages within 2e-7 pu.
+
+With the sparse Ybus and Jacobian, IEEE 300 takes about 16 ms in total on the development machine (`python engine.py`), input checks and branch flows included. The solve itself is about 5 ms. The dense matrices and element-by-element Jacobian of the first-review version took about 160 ms.
 
 ## Building the executable
 From the `code` folder, with the virtual environment active:
@@ -130,6 +168,3 @@ pip install pyinstaller
 pyinstaller --onefile --windowed --name PowerFlowIQ main.py
 ```
 The executable is created in `code/dist`. Copy it to `release/`, because `dist/` is excluded from the repository.
-
-## Planned
-- Adding and editing network components in the user interface
