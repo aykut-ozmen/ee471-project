@@ -35,7 +35,8 @@ from ui.sensitivity_panel import SensitivityPanel
 from ui.summary import SummaryPanel
 from ui.sweep_panel import SweepPanel, SweepPlot
 from ui import table_model
-from ui.labels import factor, table_columns
+from ui.labels import DISPLAY_TEXTS, factor, table_columns
+from ui.manual import ManualWindow
 from ui.settings_dialog import FREQUENCIES, Prefs, SettingsDialog, choice_row, chosen
 from ui.table_model import DataFrameModel, DataFrameView
 from ui.theme import BADGE_STYLE, C, DARK, LIGHT, apply_theme, fixed_width, set_font_size
@@ -161,6 +162,7 @@ class MainWindow(QMainWindow):
         self.run_state = None          # the solver box as it was for the last run, see _solver_state
         self._pending_dialog = None   # error dialog to show once a run has finished
         self.store = QSettings()  # remembers window size and last folder between sessions
+        self.manual_window = None     # the User's Manual, made the first time it is opened
         self.prefs = Prefs.load(self.store)          # Settings: font size, units, decimal places, new case
         table_model.DECIMALS = self.prefs.decimals
 
@@ -178,7 +180,7 @@ class MainWindow(QMainWindow):
             set_font_size(QApplication.instance(), self.prefs.font_size)
         self.show_result(None)
         self._update_actions()
-        self.dark_action.setChecked(self.store.value("dark_mode", "false") == "true")      # as last time
+        self.dark_action.setChecked(self.prefs.dark)      # as last time
 
     # ------------------------------------------------------------------ layout
     def _build_actions(self):
@@ -208,14 +210,22 @@ class MainWindow(QMainWindow):
         self.run_action.triggered.connect(self.run_power_flow)
         self.addAction(self.run_action)   # F5 works anywhere in the window
 
-        self.settings_action = QAction("&Settings…", self)
+        self.settings_action = QAction("&Settings", self)
         self.settings_action.setShortcut(QKeySequence("Ctrl+,"))
+        self.settings_action.setToolTip("Light or dark mode, font size, units, decimal places, new case (Ctrl+,)")
         self.settings_action.triggered.connect(self.settings_dialog)
+
+        self.manual_action = QAction("User's &Manual", self)
+        self.manual_action.setShortcut(QKeySequence("F1"))
+        self.manual_action.setToolTip("How to use PowerFlow IQ, the models and equations, and what the messages mean (F1)")
+        self.manual_action.triggered.connect(self.show_manual)
+        self.addAction(self.manual_action)        # F1 works anywhere in the window
 
         self.dark_action = QAction("&Dark mode", self)
         self.dark_action.setShortcut(QKeySequence("Ctrl+D"))
         self.dark_action.setCheckable(True)
         self.dark_action.toggled.connect(self.set_dark_mode)
+        self.addAction(self.dark_action)          # Ctrl+D; the choice itself is in Settings → View
 
         self.exit_action = QAction("E&xit", self)
         self.exit_action.setShortcut(QKeySequence.StandardKey.Quit)
@@ -231,10 +241,9 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.results_action)
         file_menu.addSeparator()
         file_menu.addAction(self.exit_action)
-        view_menu = self.menuBar().addMenu("&View")
-        view_menu.addAction(self.dark_action)
-        view_menu.addSeparator()
-        view_menu.addAction(self.settings_action)
+        # Settings and the manual open straight from the bar, as in commercial tools
+        self.menuBar().addAction(self.settings_action)
+        self.menuBar().addAction(self.manual_action)
 
     def _build_central(self):
         # Top: case data on the left, solver and results on the right.
@@ -1447,6 +1456,31 @@ class MainWindow(QMainWindow):
             return QColor(C.BAD_BACKGROUND)
         return None
 
+    # ------------------------------------------------------------------ manual
+    def show_manual(self):
+        """The User's Manual in its own window, opened at the part about the page in use."""
+        if self.manual_window is None:
+            self.manual_window = ManualWindow()
+            self.manual_window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.manual_window.show()
+        self.manual_window.raise_()
+        self.manual_window.activateWindow()
+        self.manual_window.show_section(self._manual_section())
+
+    def _manual_section(self):
+        """The heading of the manual about the page on the right (the Case data chapter is in the contents)."""
+        page = self.pages.currentWidget()
+        if page is self.n1_panel:
+            return "N−1 sweep"
+        if page is self.sweep_panel:
+            return ["PV curves", "Closeness to collapse", "Table", "Under each outage"][self.sweep_panel.tabs.currentIndex()] \
+                if self.sweep_panel.tabs.currentIndex() in (0, 1, 3) else "Load sweep"
+        if page is self.compare_panel:
+            return "Costs" if self.compare_panel.tabs.currentWidget() is self.compare_panel.costs else "Compare"
+        if self.result is None:
+            return "Getting started"
+        return self.result_tabs.tabText(self.result_tabs.currentIndex())
+
     # ------------------------------------------------------------------ settings
     def settings_dialog(self):
         dialog = SettingsDialog(self.prefs, self)
@@ -1458,6 +1492,8 @@ class MainWindow(QMainWindow):
         font_changed = prefs.font_size != self.prefs.font_size
         self.prefs = prefs
         prefs.save(self.store)
+        if prefs.dark != self.dark_action.isChecked():
+            self.dark_action.setChecked(prefs.dark)
         table_model.DECIMALS = prefs.decimals
         if font_changed:
             set_font_size(QApplication.instance(), prefs.font_size)
@@ -1472,8 +1508,10 @@ class MainWindow(QMainWindow):
         for name, model in self.input_models.items():
             tags = list(TABLE_FIELDS[name]) + list(OPTIONAL_FIELDS.get(name, {}))
             model.headers, model.scales, model.header_tips = table_columns(name, tags, self.prefs.units)
+            model.display_texts = {tag: texts for tag, texts in DISPLAY_TEXTS.items() if tag in tags}
         units = self.prefs.result_units
         V, P, Q = units["V"], units["P"], units["Q"]
+        V = "p.u." if V == "pu" else V
         kw, kvar = factor("P", P), factor("Q", Q)
         self.bus_model.headers = {
             "bus": "Bus", "type": "Type used", "vm_pu": f"|V| ({V})", "va_degree": "Angle (°)",
@@ -1497,6 +1535,7 @@ class MainWindow(QMainWindow):
     def set_dark_mode(self, dark):
         """Switch between the light and the dark colours, and draw everything again."""
         self.store.setValue("dark_mode", "true" if dark else "false")
+        self.prefs.dark = dark
         apply_theme(QApplication.instance(), DARK if dark else LIGHT)
         self.status_badge.setStyleSheet(badge_style(self.status_badge.text()))
         self.alarm_badge.setStyleSheet(badge_style("VIOLATIONS"))
@@ -1540,4 +1579,6 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self.store.setValue("geometry", self.saveGeometry())
+        if self.manual_window is not None:
+            self.manual_window.close()         # a window of its own; it would keep the program running
         super().closeEvent(event)

@@ -25,7 +25,10 @@ def used(entry):
     return not any(part in name for part in UNUSED_FILES)
 
 
-a = Analysis(["main.py"], excludes=EXCLUDES, hiddenimports=HIDDEN)
+# The User's Manual (F1) and its pictures, read at run time from the manual folder
+DATAS = [("manual", "manual")]
+
+a = Analysis(["main.py"], excludes=EXCLUDES, hiddenimports=HIDDEN, datas=DATAS)
 a.binaries = [entry for entry in a.binaries if used(entry)]
 a.datas = [entry for entry in a.datas if used(entry)]
 pyz = PYZ(a.pure)

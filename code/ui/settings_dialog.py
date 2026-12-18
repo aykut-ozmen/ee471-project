@@ -1,5 +1,5 @@
-"""Settings: window font size, units, decimal places, and the base power and frequency of a new case.
-Remembered between sessions (QSettings)."""
+"""Settings: light or dark mode and font size, units, decimal places, and the base power and frequency of a
+new case. Remembered between sessions (QSettings)."""
 
 from dataclasses import dataclass, field
 
@@ -17,6 +17,7 @@ FREQUENCIES = [50.0, 60.0]
 
 @dataclass
 class Prefs:
+    dark: bool = False                # dark mode (also Ctrl+D)
     font_size: str = "Medium"
     units: dict = field(default_factory=lambda: dict(DEFAULT_UNITS))                 # case data
     result_units: dict = field(default_factory=lambda: dict(DEFAULT_RESULT_UNITS))   # power flow results
@@ -27,6 +28,7 @@ class Prefs:
     @classmethod
     def load(cls, store):
         prefs = cls()
+        prefs.dark = store.value("dark_mode", "false") == "true"
         size = store.value("settings/font_size", prefs.font_size)
         prefs.font_size = size if size in FONT_POINTS else "Medium"
         for kind, choices in UNIT_CHOICES.items():
@@ -46,6 +48,7 @@ class Prefs:
         return prefs
 
     def save(self, store):
+        store.setValue("dark_mode", "true" if self.dark else "false")
         store.setValue("settings/font_size", self.font_size)
         for kind, unit in self.units.items():
             store.setValue(f"settings/units/{kind}", unit)
@@ -97,12 +100,15 @@ class SettingsDialog(QDialog):
         self.pages.setFixedWidth(150)
         self.stack = QStackedWidget()
 
-        # General
-        general = QWidget()
-        form = QFormLayout(general)
+        # View
+        view = QWidget()
+        form = QFormLayout(view)
+        row, self.theme_group = choice_row([False, True], prefs.dark, {False: "Light", True: "Dark"})
+        row.setToolTip("Ctrl+D switches between them at any time. Saved plots and reports are always light.")
+        form.addRow("Mode", row)
         row, self.font_group = choice_row(list(FONT_POINTS), prefs.font_size, vertical=True)
         form.addRow("Window font size", row)
-        self._add_page("General", general)
+        self._add_page("View", view)
 
         # Units
         units = QWidget()
@@ -186,7 +192,7 @@ class SettingsDialog(QDialog):
 
     def prefs(self):
         decimals = self.decimals.currentIndex() - 1
-        return Prefs(font_size=chosen(self.font_group),
+        return Prefs(dark=bool(chosen(self.theme_group)), font_size=chosen(self.font_group),
                      units={kind: chosen(group) for kind, group in self.unit_groups.items()},
                      result_units={kind: chosen(group) for kind, group in self.result_unit_groups.items()},
                      decimals=None if decimals < 0 else decimals,

@@ -125,15 +125,15 @@ class SummaryPanel(QWidget):
         if result.mismatch_history:
             t["iterations"].set(str(result.iterations),
                                 f"in {result.n_solves} solves (Q limits)" if result.n_solves > 1 else "")
-            t["mismatch"].set(f"{result.max_mismatch_pu:.2e}", "pu")
+            t["mismatch"].set(f"{result.max_mismatch_pu:.2e}", "p.u.")
         if not result.converged:
             return
 
         t["p_loss"].set(f"{result.p_loss_mw:.3f}", "MW")
         t["q_loss"].set(f"{result.q_loss_mvar:.3f}", "MVAr")
         k_min, k_max = np.nanargmin(result.vm_pu), np.nanargmax(result.vm_pu)   # NaN: bus not solved
-        t["v_min"].set(f"{result.vm_pu[k_min]:.4f}", f"pu at {result.bus_names[k_min]}")
-        t["v_max"].set(f"{result.vm_pu[k_max]:.4f}", f"pu at {result.bus_names[k_max]}")
+        t["v_min"].set(f"{result.vm_pu[k_min]:.4f}", f"p.u. at {result.bus_names[k_min]}")
+        t["v_max"].set(f"{result.vm_pu[k_max]:.4f}", f"p.u. at {result.bus_names[k_max]}")
 
         over, under = result.count_violations()
         if over or under:
@@ -160,7 +160,7 @@ class SummaryPanel(QWidget):
                                      "nothing can hold the voltages any more. The Load sweep page shows how close that is.")
 
         if result.limits_source == "manual":
-            limits = f"manual, {result.vmin_pu[0]:.3f}–{result.vmax_pu[0]:.3f} pu for every bus"
+            limits = f"manual, {result.vmin_pu[0]:.3f}–{result.vmax_pu[0]:.3f} p.u. for every bus"
         else:
             limits = "from the case, per bus"
         self.footer.setText(f"Voltage limits: {limits}.   Time by stage (ms): {stages}.")

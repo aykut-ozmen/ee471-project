@@ -18,9 +18,9 @@ img { max-width: 100%; } thead { display: table-header-group; } tr { break-insid
 """
 
 # Column titles as in the window; they are HTML (<sub>), written into the page as they are.
-BUS_COLUMNS = {"bus": "Bus", "type": "Type used", "vm_pu": "|V| (pu)", "va_degree": "Angle (°)",
+BUS_COLUMNS = {"bus": "Bus", "type": "Type used", "vm_pu": "|V| (p.u.)", "va_degree": "Angle (°)",
                "status": "Status", "p_gen_mw": "P<sub>gen</sub> (MW)", "q_gen_mvar": "Q<sub>gen</sub> (MVAr)",
-               "vmin_pu": "Lower Voltage Limit (pu)", "vmax_pu": "Upper Voltage Limit (pu)"}
+               "vmin_pu": "Lower Voltage Limit (p.u.)", "vmax_pu": "Upper Voltage Limit (p.u.)"}
 BRANCH_COLUMNS = {"branch": "Branch", "from_bus": "From", "to_bus": "To", "p_from_mw": "P<sub>from</sub> (MW)",
                   "q_from_mvar": "Q<sub>from</sub> (MVAr)", "p_to_mw": "P<sub>to</sub> (MW)",
                   "q_to_mvar": "Q<sub>to</sub> (MVAr)", "p_loss_mw": "P<sub>loss</sub> (MW)",
@@ -78,7 +78,7 @@ def report_html(result, settings, plot_png=None, note=""):
              ("Voltage limits", limits)]
     if result.mismatch_history:
         facts += [("Iterations", f"{result.iterations}" + (f" in {result.n_solves} solves" if result.n_solves > 1 else "")),
-                  ("Max mismatch", f"{result.max_mismatch_pu:.2e} pu"),
+                  ("Max mismatch", f"{result.max_mismatch_pu:.2e} p.u."),
                   ("Solution time", f"{result.total_time_s * 1000:.0f} ms")]
     if result.converged:
         facts += [("Load supplied", f"{result.p_load_mw:.1f} MW, {result.q_load_mvar:.1f} MVAr"),

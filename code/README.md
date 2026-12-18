@@ -45,7 +45,7 @@ python main.py
    - **In service:** tick or untick the checkbox of any element. Taking a bus out of service also disconnects everything attached to it, but the attached elements keep their own checkboxes, so they come back with the bus.
    - **Add** opens a dialog with the columns of the table. The values start from the selected row, or from typical defaults.
    - **Delete** (or the Delete key) removes the selected elements after asking. Deleting a bus also deletes everything attached to it, and the question lists it all.
-   - **Bus type:** the tables list physical elements, and the type of each bus follows from them. *Bus Type Override* (`bus_type_override`, next to *Bus Type* in the Node table) sets the type of a bus to slack, pv or pq instead. *Bus Type* is the type written in the case file; the type used in a run is in the results. *Node Type* (`node_type`) is pandapower's kind of bus: "b" for a busbar. It doesn't affect the power flow.
+   - **Bus type:** the tables list physical elements, and the type of each bus follows from them. *Bus Type Override* (`bus_type_override`, next to *Bus Type* in the Node table) sets the type of a bus to slack, pv or pq instead. *Bus Type* is the type written in the case file; the type used in a run is in the results. *Node Type* (`node_type`) is pandapower's kind of bus, shown as a word ("busbar" for "b"; the file keeps the letter). It doesn't affect the power flow.
    - A value still being typed in a cell counts when the case is run or saved (F5 doesn't need Enter first).
    - Every change is checked and logged in Messages, the window title gets a `*`, and an orange **OUT OF DATE** badge shows that the results no longer match the case until you run it again. The badge also shows when a solver setting (tolerance, voltage limits, Loads ×, Q limits, ...) differs from the last run; its tooltip says which, and it goes away if the setting is put back.
 3. **Newton-Raphson Solver:**
@@ -78,13 +78,13 @@ python main.py
    - **Costs** compares every version with A: the investment it takes, the losses it saves (MW, MWh a year and money), the annuity, the simple payback and the net present value, and the change in voltage violations, overloads and lowest |V|. *Work out N−1 load limits* runs *Under each outage* (with the settings of the Load sweep page) for every version, and adds the N−1 load limit gained in MW and the investment per MW gained. The investment is worked out from what a version has more than A: new lines (per km), new or larger transformers (per MVA), capacitors and reactors (per MVAr), and generators (per MW); set-points, taps and switching cost nothing. The list under the table shows every difference; double-click a cost to type another. The prices and unit costs (*Prices and unit costs…*) start as placeholders and are remembered. In the IEEE cases every line is 1 km long (its per-km values are the whole line), so the cost per km is the cost of a line there.
 8. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF. **File → Save results** (Ctrl+E) saves the result tables for other programs: as one Excel workbook (sheets Summary, Buses, Branches, Convergence, Ybus, Messages) or as one CSV file per table (`name_buses.csv`, ...). Ybus is listed as its nonzero elements, one per row (`row_bus_id, row_bus_name, column_bus_id, column_bus_name, real, imaginary`), the same columns as NovaSIM's export, so the two can be compared directly.
 9. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations and overloaded branches.
-10. **View → Dark mode** (Ctrl+D) switches the colours, and is remembered. Saved plots and reports always have a white background.
-    **View → Settings** (Ctrl+,), remembered between sessions:
-    - *General:* window font size (Small, Medium, Large, Extra large).
+10. **Settings** on the top bar (Ctrl+,), remembered between sessions:
+    - *View:* light or dark mode (also Ctrl+D at any time), and the window font size (Small, Medium, Large, Extra large). Saved plots and reports always have a white background.
     - *Units:* kV or V, MW or kW, MVAr or kVAr, MVA or kVA, kA or A for the case data (the tables and the Add dialog; values are typed in these units too), and p.u. or kV, MW or kW, MVAr or kVAr for the Buses and Branches results. Files are always saved in the course's units.
     - *Number format:* decimal places in the tables, or Auto (a suitable number for each column).
     - *New case:* the base power and frequency File → New case starts with.
 11. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
+12. **User's Manual** on the top bar (F1) opens the manual in its own window, at the part about the page in use: every function, the models and equations, what the messages mean, troubleshooting, a "How do I…?" chapter and the keyboard shortcuts. It has contents, search (Ctrl+F, F3) and **Save as PDF…**. The text is `manual/user_manual.md` (Markdown) with its pictures in `manual/images`; it is packed into the executable.
 
 ## Files in `code`
 
@@ -124,6 +124,8 @@ python main.py
 | `ui/labels.py` | Names, units and tooltips of the case data columns |
 | `ui/settings_dialog.py` | Settings (font size, units, decimal places, new case) |
 | `ui/costs_panel.py` | Costs tab of the Compare page |
+| `ui/manual.py` | The User's Manual window (contents, search, Save as PDF) |
+| `manual/user_manual.md`, `manual/images/` | The User's Manual |
 
 The calculation modules do not depend on the user interface. The user interface solves a case only through `engine.run_power_flow`; the engine decides what the messages say and the user interface displays them.
 
@@ -232,4 +234,4 @@ pyinstaller PowerFlowIQ.spec
 ```
 The executable is created in `code/dist`. Copy it to `release/`, because `dist/` is excluded from the repository.
 
-`PowerFlowIQ.spec` leaves out the parts of Qt and scipy that the program doesn't use, because GitHub refuses files over 100 MB. It also adds the two matplotlib modules that save plots as PDF and SVG, which PyInstaller doesn't find by itself.
+`PowerFlowIQ.spec` leaves out the parts of Qt and scipy that the program doesn't use, because GitHub refuses files over 100 MB. It also adds the two matplotlib modules that save plots as PDF and SVG, which PyInstaller doesn't find by itself, and the `manual` folder for the User's Manual.

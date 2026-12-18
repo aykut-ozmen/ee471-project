@@ -61,6 +61,7 @@ class DataFrameModel(QAbstractTableModel):
         self.choices = choices or {}
         self.header_tips = {}
         self.scales = {}
+        self.display_texts = {}       # {column: {value: text shown}}, e.g. node_type "b" -> "busbar"
 
     # --- data ---
     def set_dataframe(self, df):
@@ -123,6 +124,8 @@ class DataFrameModel(QAbstractTableModel):
     def _format(self, column, value):
         if value is None or (isinstance(value, float) and math.isnan(value)):
             return ""
+        if column in self.display_texts:
+            return self.display_texts[column].get(value, str(value))
         whole = isinstance(value, Integral) and column not in self.scales
         if isinstance(value, Real) and not isinstance(value, bool) and column in self.scales:
             value = float(value) * self.scales[column]

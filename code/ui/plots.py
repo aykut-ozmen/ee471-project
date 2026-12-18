@@ -25,7 +25,8 @@ def style_axes(ax, grid=True):
     """Background, text, frame and grid in the colours of the theme. Call it after the labels are set."""
     ax.set_facecolor(C.SURFACE)
     ax.tick_params(colors=C.TEXT, which="both")
-    for label in (ax.xaxis.label, ax.yaxis.label, ax.title):
+    # ax.title is the centred title; set_title(loc="left") writes into _left_title instead
+    for label in (ax.xaxis.label, ax.yaxis.label, ax.title, ax._left_title, ax._right_title):
         label.set_color(C.TEXT)
     for side in ax.spines.values():
         side.set_color(C.MUTED)

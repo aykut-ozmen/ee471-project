@@ -62,8 +62,8 @@ COLUMNS = {
     "tap_side": ("Tap Side", ""),
     "tap_pos": ("Tap Position", ""),
     "tap_neutral": ("Neutral Tap", ""),
-    "min_tap": ("Min. Step", ""),
-    "max_tap": ("Max. Step", ""),
+    "min_tap": ("Min. Tap Position", ""),
+    "max_tap": ("Max. Tap Position", ""),
     "tap_step_percent": ("Step Size (Voltage)", "%"),
     "tap_step_degree": ("Step Size (Angle)", "deg"),
     "tap_changer_type": ("Tap Changer Type", ""),
@@ -77,12 +77,13 @@ TABLE_COLUMNS = {
 # What each column means (from the EE471 Case Data Format), shown under the tag.
 DESCRIPTIONS = {
     "id": "Index, unique within the table. Can't be edited.",
-    "name": "Name. Other tables refer to a bus by its name.",
+    "name": "Name of the element; different from the others in the table.",
     "in_service": "Unticked: the element is left out of the analysis.",
     "bus_type_override": "Not in the course's format; added by this program. auto: the type follows from the "
                          "elements at the bus. slack, pv or pq: this type instead.",
     "base_kv": "Nominal (base) line-to-line voltage of the bus.",
-    "node_type": "\"b\" = busbar (pandapower's bus type). It doesn't affect the power flow.",
+    "node_type": "Kind of bus, from pandapower: \"b\" busbar, \"n\" node, \"m\" muff (cable joint). Shown as a word; "
+                 "the file keeps the letter. It doesn't affect the power flow.",
     "bus_type": "Bus type written in the case file. The program works the types out from the elements "
                 "(Bus Type Override changes them), and shows the type used in the results.",
     "min_vm_pu": "Lower operating limit of |V|, for checking the results (not a constraint of the power flow).",
@@ -127,6 +128,7 @@ DESCRIPTIONS = {
     "tap_changer_type": "Tap changer type (\"ratio\").",
 }
 TABLE_DESCRIPTIONS = {
+    ("Node", "name"): "Name of the bus. Other tables refer to a bus by its name, so it can't be edited.",
     ("Shunt", "p_mw"): "Active power consumed per section at the rated voltage.",
     ("Shunt", "q_mvar"): "Reactive power consumed per section at the rated voltage: negative for a capacitor, "
                          "positive for a reactor.",
@@ -140,6 +142,10 @@ TABLE_DESCRIPTIONS = {
     ("Load", "p_mw"): "Active power consumption (may be negative).",
     ("Load", "q_mvar"): "Reactive power consumption.",
 }
+
+
+# Codes in the file that are shown as words (read-only columns only)
+DISPLAY_TEXTS = {"node_type": {"b": "busbar", "n": "node", "m": "muff"}}
 
 
 def column(table, tag, units=None):

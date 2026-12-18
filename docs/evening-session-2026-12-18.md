@@ -116,3 +116,36 @@ Every page, tab and dialog was captured in both themes (42 screenshots, plus the
 | Rich-text headers, tooltips, units and decimals in `ui/table_model.py`; font size in `ui/theme.py` | Claude |
 | Filters, labels, Settings and costs wiring in `ui/main_window.py`; labels in the other `ui/` files, `compare.py`, `report.py`; README | Claude |
 | Column names | You (list), Claude (two corrections, the missing ones, the tooltips) |
+
+---
+
+# Part 3, from 22:41
+
+Work done by Claude (Claude Opus 5.5) after your request of 22:41. Nothing here was committed by Claude.
+
+**Status: finished, and tested here and on your PC.**
+
+- **Tap limits:** "Min. Tap Position" and "Max. Tap Position".
+- **Node Type:** shown as "busbar" (the file keeps "b"; "n" and "m" would show as node and muff). The column is read-only, so nothing else changes.
+- **p.u.:** the Summary tiles (Max mismatch, Lowest and Highest |V|, the manual-limits line) and the Buses tab (|V|, Lower and Upper Voltage Limit) now say p.u.; so do the report's bus table and max mismatch, which mirror them. Settings → Units shows "p.u." too.
+- **Dark-mode plot title:** the Profiles title was black in dark mode, because a left-aligned title is a different text object in matplotlib, and the colouring only reached the centred one. All title positions follow the theme now.
+- **Top bar:** File, **Settings** and **User's Manual**. The View menu is gone: Settings opens straight from the bar (Ctrl+,), and its first page, **View**, has Light/Dark mode (Ctrl+D still switches at any time) and the window font size.
+- **User's Manual** (F1, or the top bar): a separate window, so it can stay open next to the program, with:
+  - contents (18 chapters, 75 headings), search (Ctrl+F, F3, Shift+F3), and **Save as PDF…** (A4, always black on white)
+  - opening at the part about the page in use (Results tab, N−1 sweep, Load sweep tab, Compare, Costs)
+  - chapters: introduction and conventions; getting started with a numbered picture of the window; "How do I…?" (15 recipes for demo tasks); cases and files; case data with a reference of every column (name, tag, unit, meaning); solver settings; running; every Results tab; N−1 sweep; load sweep with Under each outage; Compare and Costs; Settings; messages and what to do; models and equations (per unit, lines, transformers with the T–π conversion and tap, shunts, Ybus, Newton–Raphson with every Jacobian element, Q limits, flows and losses, N−1, load sweep and collapse, sensitivities, costs); troubleshooting; verification; keyboard shortcuts; glossary
+  - the text is `code/manual/user_manual.md` (Markdown, easy to edit) and `code/manual/images/main_window.png`; `PowerFlowIQ.spec` packs the folder into the executable (checked in a test build)
+  - a copy: `docs/PowerFlow IQ User Manual.pdf` (16 pages)
+
+## Tests
+
+- Module self-checks, the regression and 16 window tests (new: `gui_manual`: opening, F1 per page, search, PDF, closing with the program): all passed.
+- Random-click tests with the manual in the mix: 2 runs, about 2400 actions, no errors.
+- `pc_checks.py` covers the top bar, F1 at the page in use, the PDF, the picture, busbar, and p.u. in the Buses tab. On your PC (`run_checks.bat`, 23:07–23:13): every module check ended with exit code 0, and `pc_checks.py` printed ALL CHECKS PASSED.
+
+## Who wrote what
+
+| Part | Written by |
+|---|---|
+| `ui/manual.py`, `manual/user_manual.md`, the manual picture | Claude |
+| Top bar and Settings → View, labels, dark-mode title fix | Claude |
