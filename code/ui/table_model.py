@@ -1,18 +1,29 @@
 """Showing (and editing) a pandas DataFrame in a Qt table view."""
 
+import html
 import math
+import re
 from numbers import Integral, Real
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QKeySequence
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, QSortFilterProxyModel, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QTextDocument
 from PySide6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QApplication, QComboBox, QHeaderView,
-                               QStyledItemDelegate, QTableView)
+                               QStyle, QStyledItemDelegate, QStyleOptionHeader, QTableView)
 
 from ui.theme import C
 
 SORT_ROLE = Qt.ItemDataRole.UserRole   # role that returns the raw value, used for sorting
+
+# Settings → Tables → Decimal places: None keeps each column's own format.
+DECIMALS = None
+_FIXED = re.compile(r"\.(\d+)f")
+
+
+def plain(text):
+    """Header text without its markup (P<sub>gen</sub> -> Pgen), e.g. for copying."""
+    return html.unescape(re.sub(r"<[^>]+>", "", str(text)))
 
 
 class DataFrameModel(QAbstractTableModel):
@@ -27,6 +38,10 @@ class DataFrameModel(QAbstractTableModel):
               True/False columns are edited with a checkbox, numbers are checked.
     choices:  {column name: function returning the allowed values}; such a column
               is edited with a dropdown (e.g. the buses an element can connect to).
+    header_tips: {column name: tooltip of its header}.
+    scales:   {column name: factor}; the column is shown and typed in other units
+              (e.g. 1000 for kW instead of MW), and stored in its own.
+    Header texts may use <sub> and <sup>; DataFrameView draws them.
 
     Edits change the DataFrame itself. `edited` is emitted after each change,
     `edit_rejected` with the reason when a value is refused.
@@ -44,6 +59,8 @@ class DataFrameModel(QAbstractTableModel):
         self.background = background
         self.editable = editable
         self.choices = choices or {}
+        self.header_tips = {}
+        self.scales = {}
 
     # --- data ---
     def set_dataframe(self, df):
@@ -85,6 +102,8 @@ class DataFrameModel(QAbstractTableModel):
             return self._format(column, value)
         if role == Qt.ItemDataRole.EditRole:
             # the full value, not the rounded display text
+            if isinstance(value, Real) and column in self.scales:
+                return f"{float(value) * self.scales[column]:.12g}"
             return str(value) if isinstance(value, Real) else value
         if role == Qt.ItemDataRole.ForegroundRole and self.editable is not None \
                 and not self.is_editable(column):
@@ -104,11 +123,21 @@ class DataFrameModel(QAbstractTableModel):
     def _format(self, column, value):
         if value is None or (isinstance(value, float) and math.isnan(value)):
             return ""
-        if column in self.formats:
-            text = self.formats[column].format(value)
+        whole = isinstance(value, Integral) and column not in self.scales
+        if isinstance(value, Real) and not isinstance(value, bool) and column in self.scales:
+            value = float(value) * self.scales[column]
+        form = self.formats.get(column)
+        if DECIMALS is not None and isinstance(value, Real) and not whole:
+            # one number of decimals for every table, but exponents (1.2e-07) and counts stay as they are
+            if form is None:
+                form = f"{{:.{DECIMALS}f}}"
+            elif not re.search(r"\.0f|e}|g}|d}", form):
+                form = _FIXED.sub(f".{DECIMALS}f", form)
+        if form is not None:
+            text = form.format(value)
             # A tiny negative number (e.g. -1e-9 MW) would show as "-0.00"
             return text[1:] if text.startswith("-") and not any(d in text for d in "123456789") else text
-        if isinstance(value, Integral):
+        if whole:
             return str(int(value))
         if isinstance(value, Real):
             return f"{float(value):.6g}"     # editing shows the full value
@@ -172,18 +201,86 @@ class DataFrameModel(QAbstractTableModel):
             if not math.isfinite(number):
                 self.edit_rejected.emit(f"{column}: '{text}' is not a finite number.")
                 return None
+            if column in self.scales:
+                number /= self.scales[column]        # typed in kW, kept in MW
             if pd.api.types.is_integer_dtype(self._df[column]) and number.is_integer():
                 return int(number)
             return number
         return text
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
-        if role != Qt.ItemDataRole.DisplayRole or self._df is None:
+        if self._df is None:
+            return None
+        if role == Qt.ItemDataRole.ToolTipRole and orientation == Qt.Orientation.Horizontal:
+            return self.header_tips.get(self._df.columns[section])
+        if role != Qt.ItemDataRole.DisplayRole:
             return None
         if orientation == Qt.Orientation.Horizontal:
             name = self._df.columns[section]
             return self.headers.get(name, str(name))
         return str(section + 1)
+
+    def refresh(self):
+        """Show the data again after a change of headers, units or decimals."""
+        if self._df is not None and len(self._df.columns):
+            self.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(self._df.columns) - 1)
+            if len(self._df):
+                self.dataChanged.emit(self.index(0, 0), self.index(len(self._df) - 1, len(self._df.columns) - 1))
+
+
+class RichHeader(QHeaderView):
+    """A horizontal header that draws <sub> and <sup> in its texts (P<sub>gen</sub>)."""
+
+    PAD = 8
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.setSectionsClickable(True)
+        self.setHighlightSections(False)
+
+    def _text(self, logical):
+        model = self.model()
+        return "" if model is None else str(model.headerData(logical, self.orientation()) or "")
+
+    def _document(self, text):
+        doc = QTextDocument()
+        doc.setDefaultFont(self.font())
+        doc.setDocumentMargin(0)
+        colour = self.palette().color(self.foregroundRole()).name()
+        doc.setHtml(f'<span style="color:{colour}; white-space:pre">{text}</span>')
+        return doc
+
+    def paintSection(self, painter, rect, logical):
+        text = self._text(logical)
+        if "<" not in text:
+            super().paintSection(painter, rect, logical)
+            return
+        option = QStyleOptionHeader()
+        self.initStyleOptionForIndex(option, logical)
+        option.rect = rect
+        option.text = ""
+        painter.save()
+        self.style().drawControl(QStyle.ControlElement.CE_Header, option, painter, self)
+        painter.restore()
+        doc = self._document(text)
+        painter.save()
+        size = doc.size()
+        left = rect.left() + self.PAD if option.textAlignment & Qt.AlignmentFlag.AlignLeft \
+            else rect.left() + max(self.PAD, (rect.width() - size.width()) / 2)
+        painter.translate(left, rect.top() + (rect.height() - size.height()) / 2)
+        painter.setClipRect(0, 0, rect.width() - self.PAD, rect.height())
+        doc.drawContents(painter)
+        painter.restore()
+
+    def sectionSizeFromContents(self, logical):
+        text = self._text(logical)
+        size = super().sectionSizeFromContents(logical)
+        if "<" not in text:
+            return size
+        plain_size = super().sectionSizeFromContents(logical)
+        doc = self._document(text)
+        width = int(doc.idealWidth()) + 2 * self.PAD + 14          # room for the sort arrow
+        return QSize(max(width, 20), max(plain_size.height(), int(doc.size().height()) + 6))
 
 
 class ChoiceDelegate(QStyledItemDelegate):
@@ -234,6 +331,7 @@ class DataFrameView(QTableView):
 
     def __init__(self, model, stretch_last=True, front_columns=(), parent=None):
         super().__init__(parent)
+        self.setHorizontalHeader(RichHeader(self))
         self.source_model = model
         self.front_columns = list(front_columns)
         self.proxy = QSortFilterProxyModel(self)
@@ -255,8 +353,17 @@ class DataFrameView(QTableView):
             self.setItemDelegate(ChoiceDelegate(self))
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.horizontalHeader().setStretchLastSection(stretch_last)
-        self.verticalHeader().setDefaultSectionSize(24)
+        self.fit_rows()
         model.modelReset.connect(self._fit_columns)
+
+    def fit_rows(self):
+        """Row height for the font size in Settings."""
+        self.verticalHeader().setDefaultSectionSize(max(22, self.fontMetrics().height() + 8))
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == event.Type.FontChange:
+            self.fit_rows()
 
     def _fit_columns(self):
         header = self.horizontalHeader()
@@ -297,7 +404,7 @@ class DataFrameView(QTableView):
         rows = sorted({i.row() for i in indexes})
         cols = sorted({i.column() for i in indexes})
         cells = {(i.row(), i.column()): i.data() or "" for i in indexes}
-        header = [str(self.model().headerData(c, Qt.Orientation.Horizontal)) for c in cols]
+        header = [plain(self.model().headerData(c, Qt.Orientation.Horizontal)) for c in cols]
         lines = ["\t".join(header)]
         for r in rows:
             lines.append("\t".join(str(cells.get((r, c), "")) for c in cols))

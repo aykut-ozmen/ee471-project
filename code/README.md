@@ -38,14 +38,14 @@ python main.py
 ## Using the program
 1. **Open or create a case**
    - **File → Open case** (Ctrl+O) opens a case file, JSON (`cases/json/ieee14.json`) or Excel (`cases/excel/ieee14.xlsx`). A case file can also be dropped on the window. In an Excel workbook every table is a sheet with the same name and columns as in the JSON file, like the course's workbooks; rows and columns that only look used are ignored.
-   - **File → New case** (Ctrl+N) starts an empty case. Add the buses first, then the elements.
+   - **File → New case** (Ctrl+N) starts an empty case, with its name, base power (apparent, MVA) and frequency (50 or 60 Hz; it sets the line susceptance B = 2π·f·C). They start from Settings → New case. Add the buses first, then the elements.
    - **File → Save case as** (Ctrl+S) saves the case in the course's format, as JSON or as an Excel workbook (one sheet per table). A case opened from Excel is offered as Excel again. The reference results (`Result_...` tables) are left out of an edited case, because they belong to the original one.
-2. **Case data** shows the input tables, one tab per table (Node, ExternalGrid, Generator, Load, Shunt, Line, Transformer). Click a column header to sort. Ctrl+C copies the selected cells, ready to paste into Excel.
+2. **Case data** shows the input tables, one tab per table (Node, ExternalGrid, Generator, Load, Shunt, Line, Transformer). The columns have names with units ("Active Power (MW)"); rest the mouse on a column header to see its tag in the case file (`p_mw`) and what it means. Click a column header to sort. Ctrl+C copies the selected cells, ready to paste into Excel.
    - **Editing:** double-click a cell (or start typing) to change it. Bus references (`node`, `from_node`, `hv_node`, ...) are picked from a list of the existing buses. Grey columns can't be edited.
    - **In service:** tick or untick the checkbox of any element. Taking a bus out of service also disconnects everything attached to it, but the attached elements keep their own checkboxes, so they come back with the bus.
    - **Add** opens a dialog with the columns of the table. The values start from the selected row, or from typical defaults.
    - **Delete** (or the Delete key) removes the selected elements after asking. Deleting a bus also deletes everything attached to it, and the question lists it all.
-   - **Bus type:** the tables list physical elements, and the type of each bus follows from them. `bus_type_override` in the Node table sets the type of a bus to slack, pv or pq instead.
+   - **Bus type:** the tables list physical elements, and the type of each bus follows from them. *Bus Type Override* (`bus_type_override`, next to *Bus Type* in the Node table) sets the type of a bus to slack, pv or pq instead. *Bus Type* is the type written in the case file; the type used in a run is in the results. *Node Type* (`node_type`) is pandapower's kind of bus: "b" for a busbar. It doesn't affect the power flow.
    - A value still being typed in a cell counts when the case is run or saved (F5 doesn't need Enter first).
    - Every change is checked and logged in Messages, the window title gets a `*`, and an orange **OUT OF DATE** badge shows that the results no longer match the case until you run it again. The badge also shows when a solver setting (tolerance, voltage limits, Loads ×, Q limits, ...) differs from the last run; its tooltip says which, and it goes away if the setting is put back.
 3. **Newton-Raphson Solver:**
@@ -56,9 +56,9 @@ python main.py
    - **Pick a slack automatically:** an island with a generator but no slack is not solved. With this option, the bus of its largest generator becomes the slack.
 4. **Run power flow** (or F5) solves the case. The **Results** page has seven tabs:
    - **Summary:** tiles with the status, iterations, max mismatch, solution time, total P and Q losses, the lowest and highest |V|, the number of voltage violations, the highest branch loading, and the reactive power reserve
-   - **Buses:** the type used, |V|, angle, generator P and Q, and voltage limits of every bus. A bus outside its limits has its |V| and status (Overvoltage or Undervoltage) in red. *Show violations only* hides the other buses.
+   - **Buses:** the type used, |V|, angle, generator P and Q, and voltage limits of every bus. A bus outside its limits has its |V| and status (Overvoltage or Undervoltage) in red. *Show violations only*, *Show overvoltages only* and *Show undervoltages only* hide the other buses (one filter at a time).
    - **Branches:** P and Q at both ends, losses, currents and loading of every line and transformer. Loadings above 100% are red. *Show overloads only* hides the others.
-   - **Profiles:** |V| (with the limits) and angle plotted against the buses. Hover over a bus to read its values. The toolbar zooms, pans and saves the plot as PNG, PDF or SVG. Zooming in labels more buses, down to every one.
+   - **Profiles:** voltage magnitude (with the limits) and angle plotted against the buses. Hover over a bus to read its values (θ is the angle). The toolbar zooms, pans and saves the plot as PNG, PDF or SVG. Zooming in labels more buses, down to every one.
    - **Where to act:** choose a goal (raise or lower a voltage, relieve a branch, reduce the losses, find the weakest buses), and see at which buses 1 MVAr or 1 MW more helps most. *Find exact amount* works out how much it takes to reach the limit, and *Test it* shows the result on the Compare page. The open case doesn't change. Buses whose voltage a generator or external grid holds are not in the list, because an injection doesn't move it; if one of them is outside its limits, the text says to change its set-point instead.
    - **Sensitivity:** a heatmap of how |V| or the angle of each bus changes when another bus injects 1 MVAr or 1 MW more. Blue means it goes up, red means it goes down, in every case. Hover over a cell to read it. *Group buses that move together* reorders the buses so that areas show up as blocks along the diagonal. *Relative* shows how far the influence of a bus reaches, whatever its strength. *Copy as table* copies the matrix for Excel.
    - **Convergence:** the largest mismatch at each iteration, as a table and as a plot on a log scale with the tolerance dashed. With Q limits, each solve after a PV bus became PQ has its own colour.
@@ -75,9 +75,15 @@ python main.py
    - *Keep the latest run as…* stores a run under a name, together with its case. Change the case, run it again, and compare.
    - **Totals** shows the main numbers of every version, with the settings they depend on (Q limits, voltage limits, load scale), so that versions run differently aren't compared by mistake. The other tabs compare version A with version B: the voltage profile, the buses, and the lines and transformers.
    - *Go back to version B* makes the case of that version the open case again.
+   - **Costs** compares every version with A: the investment it takes, the losses it saves (MW, MWh a year and money), the annuity, the simple payback and the net present value, and the change in voltage violations, overloads and lowest |V|. *Work out N−1 load limits* runs *Under each outage* (with the settings of the Load sweep page) for every version, and adds the N−1 load limit gained in MW and the investment per MW gained. The investment is worked out from what a version has more than A: new lines (per km), new or larger transformers (per MVA), capacitors and reactors (per MVAr), and generators (per MW); set-points, taps and switching cost nothing. The list under the table shows every difference; double-click a cost to type another. The prices and unit costs (*Prices and unit costs…*) start as placeholders and are remembered. In the IEEE cases every line is 1 km long (its per-km values are the whole line), so the cost per km is the cost of a line there.
 8. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF. **File → Save results** (Ctrl+E) saves the result tables for other programs: as one Excel workbook (sheets Summary, Buses, Branches, Convergence, Ybus, Messages) or as one CSV file per table (`name_buses.csv`, ...). Ybus is listed as its nonzero elements, one per row (`row_bus_id, row_bus_name, column_bus_id, column_bus_name, real, imaginary`), the same columns as NovaSIM's export, so the two can be compared directly.
 9. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations and overloaded branches.
 10. **View → Dark mode** (Ctrl+D) switches the colours, and is remembered. Saved plots and reports always have a white background.
+    **View → Settings** (Ctrl+,), remembered between sessions:
+    - *General:* window font size (Small, Medium, Large, Extra large).
+    - *Units:* kV or V, MW or kW, MVAr or kVAr, MVA or kVA, kA or A for the case data (the tables and the Add dialog; values are typed in these units too), and p.u. or kV, MW or kW, MVAr or kVAr for the Buses and Branches results. Files are always saved in the course's units.
+    - *Number format:* decimal places in the tables, or Auto (a suitable number for each column).
+    - *New case:* the base power and frequency File → New case starts with.
 11. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
 
 ## Files in `code`
@@ -97,6 +103,7 @@ python main.py
 | `outage_limits.py` | `run_outage_limits`: the largest load under each outage, and the N−1 load limit |
 | `stability.py` | `voltage_stability`: smallest singular value of the Jacobian, and the critical buses. `determinant_sign`, `lower_branch`: which part of the PV curve a solution is on |
 | `compare.py` | `compare_buses`, `compare_branches`, `totals_table`: two or more results side by side. `with_injection`, `amount_to_reach`: testing a capacitor or an injection at a bus |
+| `costs.py` | `investment_items`: what one version has more than another, and its cost. `cost_rows`: savings, payback, NPV and N−1 load limit gained. `CostInputs`: prices and unit costs |
 | `report.py` | `save_report`: the HTML report |
 | `export.py` | `save_results`: the result tables (and Ybus) as an Excel workbook or CSV files. `save_table`: one table |
 | `main.py` | Starts the program |
@@ -113,7 +120,10 @@ python main.py
 | `ui/compare_panel.py` | Compare page |
 | `ui/worker.py` | Runs a calculation in the background, with progress and Stop |
 | `ui/summary.py` | Summary tab (the tiles) |
-| `ui/theme.py` | Colours and stylesheet of the whole program |
+| `ui/theme.py` | Colours, stylesheet and font size of the whole program |
+| `ui/labels.py` | Names, units and tooltips of the case data columns |
+| `ui/settings_dialog.py` | Settings (font size, units, decimal places, new case) |
+| `ui/costs_panel.py` | Costs tab of the Compare page |
 
 The calculation modules do not depend on the user interface. The user interface solves a case only through `engine.run_power_flow`; the engine decides what the messages say and the user interface displays them.
 

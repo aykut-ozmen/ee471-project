@@ -104,6 +104,7 @@ class Colours:
 
     def use(self, colours):
         self.__dict__.update(colours)
+        self.colours = colours            # the whole set, to apply it again
 
 
 C = Colours(LIGHT)
@@ -201,6 +202,30 @@ QCheckBox::indicator:checked, QTableView::indicator:checked, QListWidget::indica
 QCheckBox::indicator:disabled {{ border-color: {BORDER}; background: {WINDOW}; }}
 QCheckBox::indicator:checked:disabled {{ background: {PRIMARY_DISABLED}; border-color: {PRIMARY_DISABLED}; }}
 
+/* radio buttons (Settings, New case): a ring, filled with the accent when chosen */
+QRadioButton {{ spacing: 6px; }}
+QRadioButton::indicator {{
+    width: 12px;
+    height: 12px;
+    border: 1px solid {MUTED};
+    border-radius: 7px;
+    background: {SURFACE};
+}}
+QRadioButton::indicator:hover {{ border-color: {ACCENT}; }}
+QRadioButton::indicator:checked {{
+    width: 6px;
+    height: 6px;
+    border: 4px solid {PRIMARY};
+    border-radius: 7px;
+    background: #ffffff;
+}}
+
+/* the list of pages in Settings */
+QListWidget#settingsPages {{ border: none; background: transparent; outline: none; }}
+QListWidget#settingsPages::item {{ padding: 6px 10px; border-radius: 4px; margin: 1px 0; }}
+QListWidget#settingsPages::item:selected {{ background: {PRIMARY}; color: #ffffff; }}
+QListWidget#settingsPages::item:hover:!selected {{ background: {RAISED}; }}
+
 QTabWidget::pane {{
     border: 1px solid {BORDER};
     border-radius: 4px;
@@ -269,9 +294,10 @@ QFrame#tile {{
     border: 1px solid {BORDER};
     border-radius: 6px;
 }}
-QLabel#tileCaption {{ color: {MUTED}; font-size: 8pt; }}
-QLabel#tileValue {{ color: {TEXT}; font-size: 13pt; font-weight: 600; }}
-QLabel#tileSub {{ color: {MUTED}; font-size: 8pt; }}
+QLabel#tileCaption {{ color: {MUTED}; font-size: {SMALL_PT}pt; }}
+QLabel#tileValue {{ color: {TEXT}; font-size: {VALUE_PT}pt; font-weight: 600; }}
+QLabel#tileSub {{ color: {MUTED}; font-size: {SMALL_PT}pt; }}
+QLabel#summaryTitle {{ font-size: {TITLE_PT}pt; font-weight: 600; }}
 QLabel#muted {{ color: {MUTED}; }}
 QLabel#note {{ background: {NOTE_BACKGROUND}; color: {TEXT}; border-radius: 4px; padding: 6px 8px; }}
 QLabel#problem {{ color: {BAD}; }}
@@ -310,6 +336,34 @@ def _arrow_image(colour):
     return _small_image("arrow", colour, 20, 12, [(2, 2), (18, 2), (10, 10)], filled=True)
 
 
+# Settings → General → Window font size, in points. Medium is the usual size on Windows.
+FONT_POINTS = {"Small": 8.0, "Medium": 9.0, "Large": 10.5, "Extra large": 12.0}
+FONT_SCALE = 1.0               # size chosen / Medium
+_FIXED_WIDTHS = []             # (widget, width in pixels at Medium)
+
+
+def fixed_width(widget, pixels):
+    """setFixedWidth that follows the font size in Settings."""
+    _FIXED_WIDTHS.append((widget, pixels))
+    widget.setFixedWidth(round(pixels * FONT_SCALE))
+
+
+def set_font_size(app: QApplication, name):
+    """Change the font size of the whole window (Settings → General)."""
+    global FONT_SCALE
+    points = FONT_POINTS.get(name, FONT_POINTS["Medium"])
+    FONT_SCALE = points / FONT_POINTS["Medium"]
+    font = app.font()
+    font.setPointSizeF(points)
+    app.setFont(font)
+    for widget, pixels in list(_FIXED_WIDTHS):
+        try:
+            widget.setFixedWidth(round(pixels * FONT_SCALE))
+        except RuntimeError:                       # the widget was deleted
+            _FIXED_WIDTHS.remove((widget, pixels))
+    apply_theme(app, C.colours)                    # the tiles have their own sizes
+
+
 def apply_theme(app: QApplication, colours=LIGHT):
     """Use Fusion with our palette and stylesheet for the whole program."""
     C.use(colours)
@@ -328,7 +382,9 @@ def apply_theme(app: QApplication, colours=LIGHT):
         palette.setColor(QPalette.ColorGroup.Disabled, which, QColor(C.DISABLED))
     app.setPalette(palette)
     names = {name: value for name, value in colours.items() if isinstance(value, str)}
-    app.setStyleSheet(STYLESHEET.format(**names, ARROW=_arrow_image(C.MUTED),
+    sizes = {"SMALL_PT": f"{8 * FONT_SCALE:.1f}", "VALUE_PT": f"{13 * FONT_SCALE:.1f}",
+             "TITLE_PT": f"{11 * FONT_SCALE:.1f}"}
+    app.setStyleSheet(STYLESHEET.format(**names, **sizes, ARROW=_arrow_image(C.MUTED),
                                         ARROW_DISABLED=_arrow_image(C.DISABLED),
                                         CHECK=_small_image("check", "#ffffff", 26, 26, [(6, 13.5), (11, 18.5), (20, 8)],
                                                            filled=False)))

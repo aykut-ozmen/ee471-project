@@ -119,7 +119,7 @@ def totals(result: PowerFlowResult):
         "Status": (None, "Converged"),
         # The settings that the numbers below depend on, so that two versions compare fairly
         "Generator Q limits": (None, "enforced" if settings.enforce_q_limits else "not enforced"),
-        "Voltage limits": (None, f"{settings.manual_vmin_pu:.3f}–{settings.manual_vmax_pu:.3f} pu" if manual
+        "Voltage limits": (None, f"{settings.manual_vmin_pu:.3f}–{settings.manual_vmax_pu:.3f} p.u." if manual
                            else "from the case"),
         "Load scale": (result.load_scale, f"× {result.load_scale:g}"),
         "Load supplied (MW)": (result.p_load_mw, f"{result.p_load_mw:.1f}"),
@@ -127,8 +127,8 @@ def totals(result: PowerFlowResult):
         "Q losses (MVAr)": (result.q_loss_mvar, f"{result.q_loss_mvar:.3f}"),
         "Slack P (MW)": (result.p_gen_mw[slack].sum(), f"{result.p_gen_mw[slack].sum():.1f}"),
         "Slack Q (MVAr)": (result.q_gen_mvar[slack].sum(), f"{result.q_gen_mvar[slack].sum():.1f}"),
-        "Lowest |V| (pu)": (result.vm_pu[low], f"{result.vm_pu[low]:.4f} at {result.bus_names[low]}"),
-        "Highest |V| (pu)": (result.vm_pu[high], f"{result.vm_pu[high]:.4f} at {result.bus_names[high]}"),
+        "Lowest |V| (p.u.)": (result.vm_pu[low], f"{result.vm_pu[low]:.4f} at {result.bus_names[low]}"),
+        "Highest |V| (p.u.)": (result.vm_pu[high], f"{result.vm_pu[high]:.4f} at {result.bus_names[high]}"),
         "Overvoltages": (over, str(over)),
         "Undervoltages": (under, str(under)),
         "Overloaded branches": (result.count_overloads(), str(result.count_overloads())),

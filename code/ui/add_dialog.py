@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from case_io import OPTIONAL_FIELDS, TABLE_FIELDS
 from checks import check_table
+from ui.labels import column as column_label
 
 ELEMENT_WORDS = {"Node": "bus", "ExternalGrid": "external grid", "Generator": "generator", "Load": "load",
                  "Shunt": "shunt", "Line": "line", "Transformer": "transformer"}
@@ -41,10 +42,12 @@ class AddElementDialog(QDialog):
 
     template: values to start from (a row of the table, as a dict), or None for the defaults.
     choices:  {column name: function returning the allowed values}, as in DataFrameModel.
+    units:    Settings → Units; the values are typed in these units and stored in the file's.
     """
 
-    def __init__(self, table, tables, choices, template=None, parent=None):
+    def __init__(self, table, tables, choices, template=None, parent=None, units=None):
         super().__init__(parent)
+        self.scales = {}
         self.table = table
         self.df = tables[table]
         node = tables["Node"]
@@ -66,6 +69,11 @@ class AddElementDialog(QDialog):
         columns.sort(key=lambda c: c != "name")                 # the name first, the rest in file order
         for column in columns:
             value = self.values.get(column, "")
+            text, scale, tip = column_label(table, column, units)
+            if scale is not None:
+                self.scales[column] = scale
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    value = float(value) * scale
             if column in choices:
                 editor = QComboBox()
                 editor.addItems([str(v) for v in choices[column]()])
@@ -79,7 +87,10 @@ class AddElementDialog(QDialog):
             else:
                 editor = QLineEdit(number_text(value) if isinstance(value, float) else str(value))
             self.editors[column] = editor
-            form.addRow(column, editor)
+            label = QLabel(text)
+            label.setToolTip(tip)
+            editor.setToolTip(tip)
+            form.addRow(label, editor)
         # A new line or transformer starts between two different buses, not from a bus to itself
         ends = {"Line": ("from_node", "to_node"), "Transformer": ("hv_node", "lv_node")}.get(table)
         if ends and template is None:
@@ -114,12 +125,13 @@ class AddElementDialog(QDialog):
         layout.addWidget(scroll)
         layout.addWidget(self.problem_label)
         layout.addWidget(buttons)
-        self.resize(420, min(640, 170 + 38 * len(columns)))
+        self.resize(500, min(640, 170 + 38 * len(columns)))
 
     def _bus_changed(self, column, bus):
         """The rated voltage on this side starts from the base voltage of the bus."""
         if bus in self.base_kv:
-            self.editors[VOLTAGE_FOLLOWS_BUS[(self.table, column)]].setText(number_text(self.base_kv[bus]))
+            target = VOLTAGE_FOLLOWS_BUS[(self.table, column)]
+            self.editors[target].setText(number_text(float(self.base_kv[bus]) * self.scales.get(target, 1.0)))
 
     def _read(self):
         """(row, problems): the values typed in, and what is wrong with them."""
@@ -148,8 +160,9 @@ class AddElementDialog(QDialog):
                     if not math.isfinite(number):
                         raise ValueError
                 except ValueError:
-                    problems.append(f"{column}: '{text}' is not a number.")
+                    problems.append(f"{column_label(self.table, column)[0]}: '{text}' is not a number.")
                     continue
+                number /= self.scales.get(column, 1.0)                # typed in kW, kept in MW
                 whole = pd.api.types.is_integer_dtype(self.df[column]) or isinstance(start, int)
                 row[column] = int(number) if whole and number.is_integer() else number
         return row, problems

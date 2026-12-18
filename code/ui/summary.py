@@ -59,7 +59,7 @@ class SummaryPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.title = QLabel()
-        self.title.setStyleSheet("font-size: 11pt; font-weight: 600;")
+        self.title.setObjectName("summaryTitle")
 
         self.tiles = {}
         grid = QGridLayout()

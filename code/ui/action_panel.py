@@ -11,7 +11,7 @@ from compare import amount_to_reach
 from engine import MAX_LOADING_PERCENT
 from sensitivity import effect_on_loading, effect_on_losses, effect_on_voltage, sensitivities_of
 from ui.plots import PlotToolbar, style_axes
-from ui.theme import C
+from ui.theme import C, fixed_width
 
 RAISE, LOWER, LOSSES, RELIEVE, WEAK = ("Raise a voltage", "Lower a voltage", "Reduce the P losses",
                                        "Relieve a line or transformer", "Find the weakest buses")
@@ -57,7 +57,7 @@ class ActionPanel(QWidget):
         self.amount_spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
         self.amount_spin.setRange(-1e5, 1e5)
         self.amount_spin.setDecimals(2)
-        self.amount_spin.setFixedWidth(80)
+        fixed_width(self.amount_spin, 80)
         self.unit_label = QLabel("MVAr")
         self.test_button = QPushButton("Test it")
         self.test_button.setToolTip("Solves a copy of the case with this injection, and shows it on the Compare page.\n"
@@ -211,7 +211,7 @@ class ActionPanel(QWidget):
         ax.set_yticks(y, [bus for bus, _ in self.best])
         ax.invert_yaxis()
         ax.axvline(0, color=C.PLOT_LIMIT, lw=0.8)
-        ax.set_xlabel(f"{self.y_unit} per {self.unit_label.text()}")
+        ax.set_xlabel(f"{'p.u.' if self.y_unit == 'pu' else self.y_unit} per {self.unit_label.text()}")
         ax.set_title(self.title, fontsize=9)
         style_axes(ax)
         ax.grid(axis="y", visible=False)

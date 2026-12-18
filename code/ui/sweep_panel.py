@@ -17,7 +17,7 @@ from outage_limits import BEYOND, LOAD_CUT, LOAD_LOST, LOW_MARGIN, MIN_MARGIN, N
 from ui.n1_panel import KIND_TEXT
 from ui.plots import PlotToolbar, style_axes, style_legend
 from ui.table_model import DataFrameModel, DataFrameView
-from ui.theme import C
+from ui.theme import C, fixed_width
 
 MAX_CURVES = 8           # one per colour in the theme
 MAX_BARS = 30            # outages in the bar chart; the table has all of them
@@ -47,7 +47,7 @@ class SweepPanel(QWidget):
             box.setDecimals(2)
             box.setSingleStep(step)
             box.setValue(value)
-            box.setFixedWidth(56)
+            fixed_width(box, 56)
             box.setToolTip(tip)
             return box
         self.start_spin = spin(1.0, 0.0, 50.0, 0.1, "The first load scale. 1 is the case as it is.")
@@ -88,7 +88,7 @@ class SweepPanel(QWidget):
         # PV curves, with the list of buses next to them
         self.pv_plot = SweepPlot(self._draw_pv)
         self.bus_list = QListWidget()
-        self.bus_list.setFixedWidth(128)
+        fixed_width(self.bus_list, 128)
         self.bus_list.setToolTip(f"Tick the buses to draw, at most {MAX_CURVES}. The ones at the top are the critical buses.")
         self.bus_list.itemChanged.connect(self._bus_ticked)
         pv_page = QWidget()
@@ -102,7 +102,7 @@ class SweepPanel(QWidget):
         self.model = DataFrameModel(
             headers={"load_scale": "Loads ×", "p_load_mw": "Load (MW)", "iterations": "Iterations",
                      "sigma_min": "σmin", "q_reserve_mvar": "Q reserve (MVAr)", "p_loss_mw": "P losses (MW)",
-                     "vm_min_pu": "Lowest |V| (pu)", "vm_min_bus": "at bus", "buses_at_q_limit": "At a Q limit",
+                     "vm_min_pu": "Lowest |V| (pu)", "vm_min_bus": "At bus", "buses_at_q_limit": "At a Q limit",
                      "critical_buses": "Critical buses (weight)"},
             formats={"load_scale": "{:.4f}", "p_load_mw": "{:.1f}", "sigma_min": "{:.4f}", "q_reserve_mvar": "{:.1f}",
                      "p_loss_mw": "{:.2f}", "vm_min_pu": "{:.4f}"})
@@ -164,7 +164,7 @@ class SweepPanel(QWidget):
             headers={"outage": "Outage", "kind": "Kind", "from_bus": "From", "to_bus": "To", "result": "Result",
                      "scale_max": "Largest load ×", "p_load_mw": "Load there (MW)",
                      "change_mw": "Change (MW)", "margin_percent": "Margin (%)", "vm_min_pu": "Lowest |V| (pu)",
-                     "vm_min_bus": "at bus", "q_limit_past": "Q limit reached just past it",
+                     "vm_min_bus": "At bus", "q_limit_past": "Q limit reached just past it",
                      "cut_off_buses": "Buses cut off", "load_lost_mw": "Load cut off (MW)"},
             formats={"scale_max": "{:.3f}", "p_load_mw": "{:.1f}", "change_mw": "{:+.1f}", "margin_percent": "{:+.1f}",
                      "vm_min_pu": "{:.4f}", "cut_off_buses": "{:.0f}", "load_lost_mw": "{:.1f}"},
@@ -564,10 +564,12 @@ class SweepPanel(QWidget):
         pairs = [(s, "-o", 1.0)] + ([(self.reference, "--", 0.75)] if self.reference is not None and self.reference is not s else [])
         for sweep, style, alpha in pairs:
             at = sweep.array("scale")
-            ax_q.plot(at, sweep.array("q_reserve_mvar"), style, ms=2.5, lw=1.4, color=C.SERIES[0], alpha=alpha)
+            reserve = sweep.array("q_reserve_mvar")
+            reserve = np.where(np.abs(reserve) < 1e-3, 0.0, reserve)    # all at Qmax: rounding noise, not reserve
+            ax_q.plot(at, reserve, style, ms=2.5, lw=1.4, color=C.SERIES[0], alpha=alpha)
             ax_s.plot(at, sweep.array("sigma_min"), style, ms=2.5, lw=1.4, color=C.SERIES[1], alpha=alpha)
         ax_q.set_ylabel("Q reserve\n(MVAr)")
-        ax_q.set_ylim(bottom=0)
+        ax_q.set_ylim(bottom=0, top=max(1.0, ax_q.get_ylim()[1]))
         ax_s.set_ylabel("σmin")
         ax_s.set_ylim(bottom=0)
 

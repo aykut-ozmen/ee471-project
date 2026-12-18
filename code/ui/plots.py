@@ -199,16 +199,18 @@ class ProfilePlots(QWidget):
         if violation.any():
             ax.plot(x[violation], vm[violation], "o", color=C.BAD, ms=marker + 2,
                     label=f"Violation ({violation.sum()})")
-        ax.set_ylabel("|V| (pu)")
-        ax.set_title(f"{result.case_name}: bus voltage profile", fontsize=9)
+        ax.set_ylabel("Voltage Magnitude (p.u.)")
+        ax.set_title(f"{result.case_name}: bus voltage profile", fontsize=9, loc="left")
         style_axes(ax)
-        style_legend(ax.legend(fontsize=7, loc="best", ncol=3, framealpha=0.8))
+        # above the plot, at the right of the title, so that it never covers a bus
+        style_legend(ax.legend(fontsize=7, loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=3, frameon=False,
+                               borderaxespad=0.2))
 
         ax = self.ax_a
         ax.clear()
         ax.set_axis_on()
         ax.plot(x, va, "-o", color=C.PLOT_ANGLE, lw=1, ms=marker)
-        ax.set_ylabel("Angle (deg)")
+        ax.set_ylabel("Voltage Angle (deg)")
         ax.set_xlabel("Bus")
         style_axes(ax)
         long_names = max(len(name) for name in result.bus_names) > 8
@@ -298,7 +300,7 @@ class ProfilePlots(QWidget):
             self.hover_box.set_text(
                 f"{r.bus_names[k]} ({bus_type})\n"
                 f"|V| = {r.vm_pu[k]:.4f} pu{status}\n"
-                f"Angle = {r.va_deg[k]:.3f}°\n"
+                f"θ = {r.va_deg[k]:.3f}°\n"
                 f"Limits {r.vmin_pu[k]:.3f}–{r.vmax_pu[k]:.3f} pu")
             self.hover_box.xy = (k + 1, r.vm_pu[k])
         # Open the box towards the middle so it is not cut off at the edges.

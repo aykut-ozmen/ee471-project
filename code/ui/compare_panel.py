@@ -1,6 +1,6 @@
 """The Compare page: keep results under a name, and see two of them side by side."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog, 
 
 from compare import compare_branches, compare_buses, totals_table
 from engine import PowerFlowResult, Settings
+from ui.costs_panel import CostsPanel
 from ui.plots import PlotToolbar, label_buses, style_axes, style_legend
 from ui.table_model import DataFrameModel, DataFrameView
 from ui.theme import C
@@ -27,6 +28,7 @@ class Version:
     tables: dict
     result: PowerFlowResult
     settings: Settings
+    n1: tuple = None          # (N−1 load limit, the Load sweep settings it was worked out with)
 
 
 class ComparePanel(QWidget):
@@ -81,7 +83,7 @@ class ComparePanel(QWidget):
         self.plot = ComparePlot()
         self.tabs.addTab(self.plot, "Voltage profile")
         self.bus_model = DataFrameModel(
-            headers={"bus": "Bus", "vm_pu_a": "|V| A (pu)", "vm_pu_b": "|V| B (pu)", "dvm_pu": "Change (pu)",
+            headers={"bus": "Bus", "vm_pu_a": "|V| A (p.u.)", "vm_pu_b": "|V| B (p.u.)", "dvm_pu": "Change (p.u.)",
                      "va_degree_a": "Angle A (°)", "va_degree_b": "Angle B (°)", "dva_degree": "Change (°)",
                      "status_a": "Status A", "status_b": "Status B"},
             formats={"vm_pu_a": "{:.4f}", "vm_pu_b": "{:.4f}", "dvm_pu": "{:+.4f}", "va_degree_a": "{:.3f}",
@@ -99,6 +101,9 @@ class ComparePanel(QWidget):
             background=self._background(lambda: self.branch_model, {"loading_percent_a": "a", "status_a": "a",
                                                                     "loading_percent_b": "b", "status_b": "b"}))
         self.tabs.addTab(DataFrameView(self.branch_model, stretch_last=False), "Lines and transformers")
+        self.costs = CostsPanel()
+        self.costs.csv_requested.connect(self.csv_requested.emit)
+        self.tabs.addTab(self.costs, "Costs")
 
         layout = QVBoxLayout(self)
         layout.addLayout(top)
@@ -137,7 +142,7 @@ class ComparePanel(QWidget):
         """Store a version under a name. A version that already has this name is replaced."""
         if name == LATEST:
             name += " (kept)"
-        version = Version(name, version.tables, version.result, version.settings)
+        version = replace(version, name=name)
         names = [v.name for v in self.versions]
         if name in names:
             self.versions[names.index(name)] = version
@@ -165,8 +170,15 @@ class ComparePanel(QWidget):
         self.totals_model.set_dataframe(totals_table({v.name: v.result for v in self.all_versions()}) if names else None)
         self._show_pair()
 
+    def set_limit(self, name, limit, params):
+        """The N−1 load limit of a version, worked out on the Costs tab."""
+        version = self.version(name)
+        if version is not None:
+            version.n1 = (limit, params)
+
     def _show_pair(self):
         a, b = self.version(self.a_combo.currentText()), self.version(self.b_combo.currentText())
+        self.costs.set_versions(self.all_versions(), self.a_combo.currentText())
         kept = b is not None and b.name != LATEST
         self.restore_button.setEnabled(kept)
         self.remove_button.setEnabled(kept)
@@ -249,11 +261,11 @@ class ComparePlot(QWidget):
         marker = 4 if n <= 60 else 2
         top.plot(x, buses["vm_pu_a"], "-o", color=C.PLOT_OLD, lw=1, ms=marker, label=f"A: {a.name}")
         top.plot(x, buses["vm_pu_b"], "-o", color=C.PLOT_V, lw=1, ms=marker, label=f"B: {b.name}")
-        top.set_ylabel("|V| (pu)")
+        top.set_ylabel("|V| (p.u.)")
         change = buses["dvm_pu"].to_numpy(dtype=float)
         low.bar(x, np.nan_to_num(change), width=0.7, color=[C.BLUES[3] if c >= 0 else C.REDS[3] for c in change])
         low.axhline(0, color=C.PLOT_LIMIT, lw=0.8)
-        low.set_ylabel("Change B − A (pu)")
+        low.set_ylabel("Change B − A (p.u.)")
         low.set_xlabel("Bus")
         names = list(buses["bus"])
         long_names = max(len(name) for name in names) > 8
@@ -262,7 +274,8 @@ class ComparePlot(QWidget):
         low.set_xlim(0.5, n + 0.5)
         for ax in (top, low):
             style_axes(ax)
-        style_legend(top.legend(fontsize=7, loc="best", ncol=3, framealpha=0.8))
+        style_legend(top.legend(fontsize=7, loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=3, frameon=False,
+                                borderaxespad=0.2))       # above the plot, not over the buses
         self.toolbar.update()
         self._describe(int(np.nanargmax(np.abs(change))) if np.isfinite(change).any() else 0, "Largest change: ")
         self.canvas.draw_idle()
@@ -272,8 +285,8 @@ class ComparePlot(QWidget):
 
     def _describe(self, k, start=""):
         row = self.shown[0].iloc[k]
-        self.readout.setText(f"{start}{row['bus']}: {row['vm_pu_a']:.4f} → {row['vm_pu_b']:.4f} pu "
-                             f"({row['dvm_pu']:+.4f} pu), angle {row['dva_degree']:+.3f}°")
+        self.readout.setText(f"{start}{row['bus']}: {row['vm_pu_a']:.4f} → {row['vm_pu_b']:.4f} p.u. "
+                             f"({row['dvm_pu']:+.4f} p.u.), angle {row['dva_degree']:+.3f}°")
 
     def _on_mouse_move(self, event):
         if self.shown is None or event.inaxes is None or event.xdata is None:

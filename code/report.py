@@ -17,13 +17,14 @@ td.bad { background: #ffcdd2; } .muted { color: #6b7480; } li.warning { color: #
 img { max-width: 100%; } thead { display: table-header-group; } tr { break-inside: avoid; }
 """
 
+# Column titles as in the window; they are HTML (<sub>), written into the page as they are.
 BUS_COLUMNS = {"bus": "Bus", "type": "Type used", "vm_pu": "|V| (pu)", "va_degree": "Angle (°)",
-               "status": "Status", "p_gen_mw": "P gen (MW)", "q_gen_mvar": "Q gen (MVAr)",
-               "vmin_pu": "Vmin (pu)", "vmax_pu": "Vmax (pu)"}
-BRANCH_COLUMNS = {"branch": "Branch", "from_bus": "From", "to_bus": "To", "p_from_mw": "P from (MW)",
-                  "q_from_mvar": "Q from (MVAr)", "p_to_mw": "P to (MW)", "q_to_mvar": "Q to (MVAr)",
-                  "p_loss_mw": "P loss (MW)", "q_loss_mvar": "Q loss (MVAr)", "loading_percent": "Loading (%)",
-                  "status": "Status"}
+               "status": "Status", "p_gen_mw": "P<sub>gen</sub> (MW)", "q_gen_mvar": "Q<sub>gen</sub> (MVAr)",
+               "vmin_pu": "Lower Voltage Limit (pu)", "vmax_pu": "Upper Voltage Limit (pu)"}
+BRANCH_COLUMNS = {"branch": "Branch", "from_bus": "From", "to_bus": "To", "p_from_mw": "P<sub>from</sub> (MW)",
+                  "q_from_mvar": "Q<sub>from</sub> (MVAr)", "p_to_mw": "P<sub>to</sub> (MW)",
+                  "q_to_mvar": "Q<sub>to</sub> (MVAr)", "p_loss_mw": "P<sub>loss</sub> (MW)",
+                  "q_loss_mvar": "Q<sub>loss</sub> (MVAr)", "loading_percent": "Loading (%)", "status": "Status"}
 DECIMALS = {"vm_pu": 4, "va_degree": 4, "vmin_pu": 3, "vmax_pu": 3, "loading_percent": 1, "p_loss_mw": 3,
             "q_loss_mvar": 3}
 TYPE_TEXT = {"slack": "Slack", "pv": "PV", "pq": "PQ", "off": "–"}
@@ -34,7 +35,7 @@ BRANCH_STATUS = {**STATUS_TEXT, "off": "Not energised", "over": "Overloaded"}
 
 def table_html(df, columns, marked):
     """A DataFrame as an HTML table. marked: {column: True/False for every row} = cells in red."""
-    head = "".join(f'<th{"" if pd.api.types.is_numeric_dtype(df[c]) else " class=text"}>{html.escape(title)}</th>'
+    head = "".join(f'<th{"" if pd.api.types.is_numeric_dtype(df[c]) else " class=text"}>{title}</th>'
                    for c, title in columns.items())
     rows = []
     for k in range(len(df)):

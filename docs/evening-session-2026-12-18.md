@@ -41,3 +41,78 @@ This was already the intent (the toolbar's Save redraws the figure in light colo
 | `export.py` | Claude |
 | Save results, Save table, the out-of-date logic, the convergence plot (`ui/main_window.py`) | Claude |
 | Button names (`ui/n1_panel.py`, `ui/sweep_panel.py`), README | Claude |
+
+---
+
+# Part 2, from 21:45
+
+Work done by Claude (Claude Opus 5.5) after your request of 21:45: voltage filters, names for the case data columns (with the tags as tooltips), Bus Type Override next to Bus Type, NovaSIM's settings (font size, units, decimal places), base power and frequency for a new case, the result labels you listed, the costs on the Compare page, and a check of every page in light and dark mode. Nothing here was committed by Claude.
+
+**Status: finished, and tested here and on your PC.**
+
+## 1. Case data column names
+
+- Every column has the name from your list, with its unit; resting the mouse on a header shows the JSON tag in bold and a one-line meaning from the course's format document. The Add dialog uses the same names.
+- Two corrections to the list: `tap_step_degree` is in degrees, so it is "Step Size (Angle) (deg)", not (%). In the Shunt table `p_mw` and `q_mvar` are per section (the shunt's power is sections × these), so there they are "Active Power per Section (MW)" and "Reactive Power per Section (MVAr)".
+- Not in the list, named the same way: Min. Q, Max. Q, Node Type.
+- Bus Type Override now sits right after Bus Type in the Node table (on screen only; files keep their order).
+- `node_type` is pandapower's kind of bus: "b" = busbar ("n" node and "m" muff in pandapower; the course's cases only have "b"). It doesn't affect the power flow.
+- `sections` / `maximum_sections`: a capacitor or reactor bank is made of sections that are switched in steps; `sections` is how many are in operation, `maximum_sections` how many are installed.
+
+## 2. Result labels
+
+- Buses: P<sub>gen</sub>, Q<sub>gen</sub> (drawn as subscripts in the header), Lower Voltage Limit (pu), Upper Voltage Limit (pu). Branches: P<sub>from</sub>, Q<sub>from</sub>, P<sub>to</sub>, Q<sub>to</sub>, P<sub>loss</sub>, Q<sub>loss</sub>, I<sub>from</sub>, I<sub>to</sub>. The HTML report uses the same titles.
+- Profiles: "Voltage Magnitude (p.u.)" and "Voltage Angle (deg)"; θ in the hover box.
+- Where to act: "p.u. per MVAr" (other goals keep MW, % per MVAr or MW).
+- Convergence plot: p.u. N−1 sweep: "On branch" (and "At bus", also on the Load sweep page). Compare page: p.u. in the Totals, Buses, plot and readout.
+
+## 3. Voltage filters
+
+*Show overvoltages only* and *Show undervoltages only* next to *Show violations only*, each with its count. One works at a time: ticking one unticks the others.
+
+## 4. Settings (View → Settings, Ctrl+,)
+
+As in NovaSIM, remembered between sessions:
+- **General:** window font size Small / Medium / Large / Extra large (8, 9, 10.5, 12 pt; Medium is the usual Windows size). The tiles, table rows and fixed-width boxes follow it.
+- **Units:** case data kV/V, MW/kW, MVAr/kVAr, MVA/kVA, kA/A; results p.u./kV, MW/kW, MVAr/kVAr. Case values are shown and typed in the chosen units and kept in the course's units, so files don't change. |V| in kV is |V| × the bus's base kV.
+- **Number format:** decimal places in the tables, or Auto. NovaSIM's "Diagram" significant figures are left out, because PowerFlow IQ has no single-line diagram.
+- **New case:** base power (apparent) (MVA) and 50 or 60 Hz, which File → New case starts with.
+
+The New case dialog already asked for the base power and the frequency (50 or 60 Hz), and the frequency was already used where it matters: the line susceptance B = 2π·f·C in your `branch_admittances`. It is the only place frequency enters, because the reactances in the case are given at the system frequency. The status line now shows the base power and frequency of the open case (the IEEE cases are 100 MVA, 60 Hz).
+
+## 5. Costs on the Compare page
+
+A **Costs** tab compares every kept version with A:
+- **Investment**, from what the version has more than A: a new line (length × cost per km), a new or larger transformer (MVA × cost per MVA), a new or larger capacitor or reactor (MVAr × sections × cost per MVAr), a new or larger generator (MW × cost per MW). Set-points, taps, dispatch and switching are operation, so they cost nothing, but they are listed so every difference can be seen. Double-click a cost in the list to type another.
+- **Losses saved** in MW, MWh a year (× hours × loss factor) and money (× energy price), the **annuity** of the investment, the **simple payback** and the **NPV** over the lifetime at the discount rate.
+- Voltage violations, overloads and lowest |V|, A → version.
+- **Work out N−1 load limits** runs *Under each outage* for every version, with the settings of the Load sweep page, in the background (with Stop), and adds the N−1 load limit, the MW gained and the investment per MW gained.
+- A note when the load differs between A and the version, because then part of the loss change comes from the load.
+- *Prices and unit costs…* opens the inputs. They start as placeholders (60 $/MWh, 8 %, 30 years, 400,000 $/km, 20,000 $/MVA, 15,000 $/MVAr, 1,000,000 $/MW), are remembered, and are shown in one line above the table. *Save table…* saves it as Excel or CSV.
+- In the IEEE cases every line is 1 km long (the per-km values are the whole line), so the cost per km is the cost of one line there.
+
+New modules: `costs.py` (calculation, with a self-check) and `ui/costs_panel.py`.
+
+## 6. Light and dark mode
+
+Every page, tab and dialog was captured in both themes (42 screenshots, plus the Settings pages) and looked at. Found and fixed:
+- Radio buttons (new in Settings and New case) were almost invisible in dark mode: they now have their own style in both themes.
+- The decimal places box had broken arrows in dark mode: it is a list now (Auto, 0–8).
+- The Settings page list overlapped when opened in dark mode: fixed row heights.
+- Closeness to collapse: when every generator is at Qmax, the reactive reserve plot showed rounding noise on a 10⁻⁷ scale; values under 0.001 MVAr are now 0, and the axis goes to at least 1 MVAr.
+- The legends of the voltage profile plots (Profiles and Compare) covered some buses: they are now above the plot, at the right of the title.
+
+## Tests
+
+- Module self-checks (14, with `costs.py`), `outage_limits.py ieee14 ieee30`, the regression on the five cases, and 16 window tests (new: `gui_labels`, `gui_costs`, `gui_themes`): all passed.
+- Random-click tests with Settings, filters, costs and Add in the mix: 2 runs, about 3800 actions, no errors.
+- `pc_checks.py` covers the names and tooltips, the undervoltage filter, kW and kV in Settings, and the costs with N−1 load limits. On your PC (`run_checks.bat`, 22:20–22:26): every module check, `costs.py` included, ended with exit code 0, and `pc_checks.py` printed ALL CHECKS PASSED.
+
+## Who wrote what
+
+| Part | Written by |
+|---|---|
+| `costs.py`, `ui/costs_panel.py`, `ui/labels.py`, `ui/settings_dialog.py` | Claude |
+| Rich-text headers, tooltips, units and decimals in `ui/table_model.py`; font size in `ui/theme.py` | Claude |
+| Filters, labels, Settings and costs wiring in `ui/main_window.py`; labels in the other `ui/` files, `compare.py`, `report.py`; README | Claude |
+| Column names | You (list), Claude (two corrections, the missing ones, the tooltips) |

@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter,
                                QStackedWidget, QTabBar, QTabWidget, QVBoxLayout, QWidget)
 
-from case_io import EXCEL_SUFFIXES, add_optional_columns, empty_case, load_case, save_case
+from case_io import (EXCEL_SUFFIXES, OPTIONAL_FIELDS, TABLE_FIELDS, add_optional_columns, empty_case, load_case,
+                     save_case)
 from export import save_results, save_table
 from checks import (BUS_COLUMNS, BUS_TYPE_CHOICES, check_case, check_table, missing_parts,
                     name_list)
@@ -22,7 +23,7 @@ from contingency import outage_case, run_n1
 from engine import (DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Message, Settings, case_voltage_limits, plural,
                     run_power_flow)
 from load_sweep import run_sweep
-from outage_limits import run_outage_limits
+from outage_limits import BEYOND, run_outage_limits
 from report import save_report
 from ui.action_panel import ActionPanel
 from ui.add_dialog import ELEMENT_WORDS, AddElementDialog
@@ -33,8 +34,11 @@ from ui.plots import ProfilePlots, style_axes, style_legend
 from ui.sensitivity_panel import SensitivityPanel
 from ui.summary import SummaryPanel
 from ui.sweep_panel import SweepPanel, SweepPlot
+from ui import table_model
+from ui.labels import factor, table_columns
+from ui.settings_dialog import FREQUENCIES, Prefs, SettingsDialog, choice_row, chosen
 from ui.table_model import DataFrameModel, DataFrameView
-from ui.theme import BADGE_STYLE, C, DARK, LIGHT, apply_theme
+from ui.theme import BADGE_STYLE, C, DARK, LIGHT, apply_theme, fixed_width, set_font_size
 from ui.worker import Worker
 
 INPUT_TABLES = ["Node", "ExternalGrid", "Generator", "Load", "Shunt", "Line", "Transformer"]
@@ -61,7 +65,7 @@ TABLE_TOOLTIPS = {
 }
 # Columns shown first (on screen only; the file keeps its order).
 FRONT_COLUMNS = {
-    "Node": ["name", "in_service", "bus_type_override"],
+    "Node": ["name", "in_service", "bus_type", "bus_type_override"],
     "ExternalGrid": ["name", "in_service", "node", "vm_pu", "va_degree", "p_mw", "q_mvar"],
     "Generator": ["name", "in_service", "node", "p_mw", "vm_pu", "q_mvar"],
 }
@@ -117,29 +121,30 @@ class LimitSpinBox(QDoubleSpinBox):
 
 
 class NewCaseDialog(QDialog):
-    """Asks for the name, MVA base and frequency of a new case."""
+    """Asks for the name, base power and frequency of a new case. They start from Settings → New case."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, base_mva=100.0, f_hz=50.0):
         super().__init__(parent)
         self.setWindowTitle("New case")
         self.name_edit = QLineEdit("New case")
         self.base_mva = QDoubleSpinBox()
         self.base_mva.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)   # as the other number fields
         self.base_mva.setRange(0.001, 1e6)
-        self.base_mva.setValue(100)
-        self.f_hz = QComboBox()
-        self.f_hz.addItems(["50", "60"])
+        self.base_mva.setDecimals(3)
+        self.base_mva.setValue(base_mva)
+        frequency, self.f_group = choice_row(FREQUENCIES, f_hz, {50.0: "50 Hz", 60.0: "60 Hz"})
+        frequency.setToolTip("Sets the susceptance of the lines: B = 2π·f·C (C from c_nf_per_km).")
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form = QFormLayout(self)
         form.addRow("Name", self.name_edit)
-        form.addRow("Base power (MVA)", self.base_mva)
-        form.addRow("Frequency (Hz)", self.f_hz)
+        form.addRow("Base power (apparent) (MVA)", self.base_mva)
+        form.addRow("Frequency", frequency)
         form.addRow(buttons)
 
     def values(self):
-        return self.name_edit.text().strip() or "New case", self.base_mva.value(), float(self.f_hz.currentText())
+        return self.name_edit.text().strip() or "New case", self.base_mva.value(), float(chosen(self.f_group))
 
 
 class MainWindow(QMainWindow):
@@ -156,6 +161,8 @@ class MainWindow(QMainWindow):
         self.run_state = None          # the solver box as it was for the last run, see _solver_state
         self._pending_dialog = None   # error dialog to show once a run has finished
         self.store = QSettings()  # remembers window size and last folder between sessions
+        self.prefs = Prefs.load(self.store)          # Settings: font size, units, decimal places, new case
+        table_model.DECIMALS = self.prefs.decimals
 
         self.setWindowTitle("PowerFlow IQ")
         self.setAcceptDrops(True)
@@ -166,6 +173,9 @@ class MainWindow(QMainWindow):
         self._build_status_bar()
         self._restore_window_state()
 
+        self._apply_labels()
+        if self.prefs.font_size != "Medium":
+            set_font_size(QApplication.instance(), self.prefs.font_size)
         self.show_result(None)
         self._update_actions()
         self.dark_action.setChecked(self.store.value("dark_mode", "false") == "true")      # as last time
@@ -198,6 +208,10 @@ class MainWindow(QMainWindow):
         self.run_action.triggered.connect(self.run_power_flow)
         self.addAction(self.run_action)   # F5 works anywhere in the window
 
+        self.settings_action = QAction("&Settings…", self)
+        self.settings_action.setShortcut(QKeySequence("Ctrl+,"))
+        self.settings_action.triggered.connect(self.settings_dialog)
+
         self.dark_action = QAction("&Dark mode", self)
         self.dark_action.setShortcut(QKeySequence("Ctrl+D"))
         self.dark_action.setCheckable(True)
@@ -219,6 +233,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.exit_action)
         view_menu = self.menuBar().addMenu("&View")
         view_menu.addAction(self.dark_action)
+        view_menu.addSeparator()
+        view_menu.addAction(self.settings_action)
 
     def _build_central(self):
         # Top: case data on the left, solver and results on the right.
@@ -328,6 +344,9 @@ class MainWindow(QMainWindow):
         self.pages.addTab(self.sweep_panel, "Load sweep")
         self.compare_panel = ComparePanel()
         self.compare_panel.restore_requested.connect(self.restore_version)
+        self.compare_panel.csv_requested.connect(self.save_csv_dialog)
+        self.compare_panel.costs.limits_requested.connect(self.work_out_limits)
+        self.compare_panel.costs.stop_requested.connect(self._stop_job)
         self.pages.addTab(self.compare_panel, "Compare")
         layout.addWidget(self.pages, stretch=1)
         return right
@@ -370,7 +389,7 @@ class MainWindow(QMainWindow):
             spin.setEnabled(False)
         self.limits_combo.currentTextChanged.connect(self._limits_mode_changed)
         for spin in (self.vmin_spin, self.vmax_spin):
-            spin.setFixedWidth(70)
+            fixed_width(spin, 70)
         limits_row = QHBoxLayout()
         limits_row.addWidget(self.limits_combo)
         limits_row.addWidget(self.vmin_spin)
@@ -387,7 +406,7 @@ class MainWindow(QMainWindow):
             spin.setDecimals(3)
             spin.setSingleStep(0.05)
             spin.setValue(1.0)
-            spin.setFixedWidth(70)
+            fixed_width(spin, 70)
         self.load_scale_spin.setToolTip("P and Q of every load are multiplied by this in each run. The tables don't change.")
         self.gen_scale_spin.setToolTip("P of every generator is multiplied by this in each run. The tables don't change.")
         self.same_scale_check = QCheckBox("same as loads")
@@ -452,9 +471,9 @@ class MainWindow(QMainWindow):
                 ax.axvline(x[part][0] - 0.5, color=C.MUTED, lw=0.8, ls=":")
         settings = self.last_settings
         if settings is not None:
-            ax.axhline(settings.tol_pu, color=C.WARN, lw=1.0, ls="--", label=f"tolerance {settings.tol_pu:g} pu")
+            ax.axhline(settings.tol_pu, color=C.WARN, lw=1.0, ls="--", label=f"tolerance {settings.tol_pu:g} p.u.")
         ax.set_xlabel("Iteration" + (" (all solves, one after the other)" if r.n_solves > 1 else ""))
-        ax.set_ylabel("Largest mismatch (pu)")
+        ax.set_ylabel("Largest mismatch (p.u.)")
         ax.set_title(f"{r.case_name}: " + ("converged" if r.converged else "not converged")
                      + f" in {plural(r.iterations, 'iteration')}", fontsize=9, color=C.TEXT)
         ax.xaxis.get_major_locator().set_params(integer=True)
@@ -506,30 +525,33 @@ class MainWindow(QMainWindow):
 
         # Buses, with a filter for voltage violations
         self.bus_results = None     # full bus table of the last run; the model may show a filtered part
+        self.bus_base_kv = None     # bus name -> base kV, for showing |V| in kV
         self.bus_model = DataFrameModel(
-            headers={"bus": "Bus", "type": "Type used", "vm_pu": "|V| (pu)", "va_degree": "Angle (°)",
-                     "p_gen_mw": "P gen (MW)", "q_gen_mvar": "Q gen (MVAr)",
-                     "vmin_pu": "Vmin", "vmax_pu": "Vmax", "status": "Status"},
             formats={"vm_pu": "{:.4f}", "va_degree": "{:.4f}", "vmin_pu": "{:.3f}", "vmax_pu": "{:.3f}",
                      "p_gen_mw": "{:.2f}", "q_gen_mvar": "{:.2f}"},
             background=self._bus_background,
         )
+        # Filters: all buses, the violations, or one kind of them (one at a time)
         self.violations_only = QCheckBox("Show violations only")
-        self.violations_only.toggled.connect(self._fill_bus_table)
+        self.over_only = QCheckBox("Show overvoltages only")
+        self.under_only = QCheckBox("Show undervoltages only")
+        self.bus_filters = [self.violations_only, self.over_only, self.under_only]
+        for box in self.bus_filters:
+            box.toggled.connect(lambda checked, box=box: self._bus_filter_toggled(box, checked))
+        filters = QHBoxLayout()
+        for box in self.bus_filters:
+            filters.addWidget(box)
+        filters.addStretch()
         buses_page = QWidget()
         buses_layout = QVBoxLayout(buses_page)
         buses_layout.setContentsMargins(4, 4, 4, 4)
-        buses_layout.addWidget(self.violations_only)
+        buses_layout.addLayout(filters)
         buses_layout.addWidget(DataFrameView(self.bus_model, stretch_last=False))
         self.result_tabs.addTab(buses_page, "Buses")
 
         # Lines and transformers, with a filter for overloads
         self.branch_results = None
         self.branch_model = DataFrameModel(
-            headers={"branch": "Branch", "from_bus": "From", "to_bus": "To", "loading_percent": "Loading (%)",
-                     "status": "Status", "p_from_mw": "P from (MW)", "q_from_mvar": "Q from (MVAr)",
-                     "p_to_mw": "P to (MW)", "q_to_mvar": "Q to (MVAr)", "p_loss_mw": "P loss (MW)",
-                     "q_loss_mvar": "Q loss (MVAr)", "i_from_ka": "I from (kA)", "i_to_ka": "I to (kA)"},
             formats={"loading_percent": "{:.1f}", "p_from_mw": "{:.2f}", "q_from_mvar": "{:.2f}",
                      "p_to_mw": "{:.2f}", "q_to_mvar": "{:.2f}", "p_loss_mw": "{:.3f}", "q_loss_mvar": "{:.3f}",
                      "i_from_ka": "{:.4f}", "i_to_ka": "{:.4f}"},
@@ -689,7 +711,7 @@ class MainWindow(QMainWindow):
     def new_case_dialog(self):
         if not self._may_discard_changes():
             return
-        dialog = NewCaseDialog(self)
+        dialog = NewCaseDialog(self, self.prefs.base_mva, self.prefs.f_hz)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         self._show_case(empty_case(*dialog.values()), None)
@@ -999,6 +1021,55 @@ class MainWindow(QMainWindow):
         if self.edited_during_run:
             self.sweep_panel.mark_stale()
 
+    def work_out_limits(self, names):
+        """The N−1 load limit of the kept versions (Compare → Costs), with the settings of the Load sweep page."""
+        if self.worker is not None:
+            return
+        p = self.sweep_panel
+        start, stop, step = p.start_spin.value(), p.stop_spin.value(), p.step_spin.value()
+        generators, q_limits = p.generators_check.isChecked(), p.limits_check.isChecked()
+        kinds = tuple(k for k, box in p.kind_checks.items() if box.isChecked()) or ("Line", "Transformer")
+        if stop <= start:
+            self.messages.add("error", f"The load sweep must end above the scale it starts from ({start:g}).")
+            return
+        params = (start, stop, step, generators, q_limits, kinds)
+        costs = self.compare_panel.costs
+        costs.limit_params = params
+        todo = [v for v in (self.compare_panel.version(n) for n in names)
+                if v is not None and (v.n1 is None or v.n1[1] != params)]
+        if not todo:
+            costs.recompute()
+            return
+        jobs = [(v.name, {k: df.copy() for k, df in v.tables.items()},
+                 replace(v.settings, enforce_q_limits=q_limits, load_scale=1.0, gen_scale=1.0)) for v in todo]
+
+        def work(progress):
+            found = {}
+            for i, (name, tables, settings) in enumerate(jobs):
+                share = lambda done, total, i=i: progress(i * 1000 + (1000 * done // total if total else 0),
+                                                          1000 * len(jobs))
+                study = run_outage_limits(tables, settings, start, stop, step, generators, kinds, share)
+                if study.stopped:
+                    break
+                if study.limit_row < 0:
+                    continue                                      # nothing to take out, or only load cut off
+                if study.table["result"].iat[study.limit_row] == BEYOND:
+                    limit = math.inf                              # every outage solved up to the end of the sweep
+                else:
+                    limit = study.limit if np.isfinite(study.limit) else 0.0     # 0: no solution even without load
+                found[name] = (limit, study.limit_outage)
+            return found
+
+        def show(found):
+            for name, (limit, outage) in found.items():
+                self.compare_panel.set_limit(name, limit, params)
+                self.messages.add("info", f"N−1 load limit of {name}: "
+                                          + (f"loads × {limit:.3f}, set by {outage}" if np.isfinite(limit)
+                                             else "above the end of the sweep"))
+        costs.set_busy(True)
+        self._start_job(work, show, "N−1 load limits of the versions", costs.show_progress,
+                        lambda: costs.set_busy(False))
+
     def sweep_outage(self, table, row):
         """The full load sweep of one outage, shown with the sweep without outages as the reference."""
         study = self.sweep_panel.outages
@@ -1190,6 +1261,8 @@ class MainWindow(QMainWindow):
             self.alarm_badge.setText("⚠ " + " · ".join(alarms))
             self.alarm_badge.show()
 
+        node = result.network.tables["Node"] if result.network is not None else None
+        self.bus_base_kv = None if node is None else dict(zip(node["name"], node["base_kv"].astype(float)))
         self.bus_results = buses
         self._fill_bus_table()
 
@@ -1248,7 +1321,7 @@ class MainWindow(QMainWindow):
         rows = self._selected_rows(table)
         df = self.tables[table]
         template = df.iloc[rows[0]].to_dict() if len(rows) else None     # start from the selected row
-        dialog = AddElementDialog(table, self.tables, model.choices, template, self)
+        dialog = AddElementDialog(table, self.tables, model.choices, template, self, units=self.prefs.units)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.insert_row(table, dialog.row)
             for text in dialog.warnings:
@@ -1314,18 +1387,40 @@ class MainWindow(QMainWindow):
         star = " *" if self.modified else ""
         self.setWindowTitle(f"PowerFlow IQ – {name}{star}")
         file_name = self.case_path.name if self.case_path else "not saved yet"
-        self.case_label.setText(f"{name} · {plural(len(self.tables['Node']), 'bus')} · {file_name}")
+        network = self.tables["Network"]
+        self.case_label.setText(f"{name} · {plural(len(self.tables['Node']), 'bus')} · "
+                                f"{float(network['base_mva'][0]):g} MVA · {float(network['f_hz'][0]):g} Hz · {file_name}")
 
     def _fill_summary(self):
         self.summary.show_result(self.result, self.status_text, C.GOOD if self.result.converged else C.BAD)
 
+    def _bus_filter_toggled(self, box, checked):
+        """The three filters work one at a time: ticking one unticks the others."""
+        if checked:
+            for other in self.bus_filters:
+                if other is not box and other.isChecked():
+                    other.blockSignals(True)
+                    other.setChecked(False)
+                    other.blockSignals(False)
+        self._fill_bus_table()
+
     def _fill_bus_table(self):
-        """Show all buses, or only the violating ones when the filter is ticked."""
+        """Show all buses, or only the violations (or one kind of them) when a filter is ticked.
+        With kV in Settings → Units, |V| and the limits are shown in kV."""
         buses = self.bus_results
-        n_violations = 0 if buses is None else int(buses["status"].isin(VIOLATION_TEXTS).sum())
-        self.violations_only.setText(f"Show violations only ({n_violations})")
-        if buses is not None and self.violations_only.isChecked():
-            buses = buses[buses["status"].isin(VIOLATION_TEXTS)].reset_index(drop=True)
+        statuses = {self.violations_only: VIOLATION_TEXTS, self.over_only: [STATUS_TEXT["over"]],
+                    self.under_only: [STATUS_TEXT["under"]]}
+        for box, texts in statuses.items():
+            count = 0 if buses is None else int(buses["status"].isin(texts).sum())
+            box.setText(box.text().split(" (")[0] + f" ({count})")
+        for box, texts in statuses.items():
+            if buses is not None and box.isChecked():
+                buses = buses[buses["status"].isin(texts)].reset_index(drop=True)
+        if buses is not None and self.prefs.result_units["V"] == "kV" and self.bus_base_kv is not None:
+            base = buses["bus"].map(self.bus_base_kv).astype(float)
+            buses = buses.copy()
+            for column in ("vm_pu", "vmin_pu", "vmax_pu"):
+                buses[column] = buses[column] * base
         self.bus_model.set_dataframe(buses)
 
     def _fill_branch_table(self):
@@ -1351,6 +1446,53 @@ class MainWindow(QMainWindow):
         if column in ("vm_pu", "status") and df["status"].iat[row] in VIOLATION_TEXTS:
             return QColor(C.BAD_BACKGROUND)
         return None
+
+    # ------------------------------------------------------------------ settings
+    def settings_dialog(self):
+        dialog = SettingsDialog(self.prefs, self)
+        dialog.applied.connect(self.apply_prefs)
+        dialog.exec()
+
+    def apply_prefs(self, prefs):
+        """Use new Settings: font size, units, decimal places (the New case values are read when needed)."""
+        font_changed = prefs.font_size != self.prefs.font_size
+        self.prefs = prefs
+        prefs.save(self.store)
+        table_model.DECIMALS = prefs.decimals
+        if font_changed:
+            set_font_size(QApplication.instance(), prefs.font_size)
+        self._apply_labels()
+        for view in self.findChildren(DataFrameView):
+            view.source_model.refresh()
+            view._fit_columns()
+        self._fill_bus_table()
+
+    def _apply_labels(self):
+        """Column names and units of the case tables and the Buses and Branches tables, from Settings."""
+        for name, model in self.input_models.items():
+            tags = list(TABLE_FIELDS[name]) + list(OPTIONAL_FIELDS.get(name, {}))
+            model.headers, model.scales, model.header_tips = table_columns(name, tags, self.prefs.units)
+        units = self.prefs.result_units
+        V, P, Q = units["V"], units["P"], units["Q"]
+        kw, kvar = factor("P", P), factor("Q", Q)
+        self.bus_model.headers = {
+            "bus": "Bus", "type": "Type used", "vm_pu": f"|V| ({V})", "va_degree": "Angle (°)",
+            "status": "Status", "p_gen_mw": f"P<sub>gen</sub> ({P})", "q_gen_mvar": f"Q<sub>gen</sub> ({Q})",
+            "vmin_pu": f"Lower Voltage Limit ({V})", "vmax_pu": f"Upper Voltage Limit ({V})"}
+        self.bus_model.header_tips = {"p_gen_mw": "P supplied by the generators and external grids at the bus",
+                                      "q_gen_mvar": "Q supplied by the generators and external grids at the bus"}
+        self.bus_model.scales = {c: f for c, f in [("p_gen_mw", kw), ("q_gen_mvar", kvar)] if f != 1.0}
+        self.bus_model.formats.update({"vm_pu": "{:.4f}" if V == "pu" else "{:.3f}",
+                                       "vmin_pu": "{:.3f}", "vmax_pu": "{:.3f}"})
+        self.branch_model.headers = {
+            "branch": "Branch", "from_bus": "From", "to_bus": "To", "loading_percent": "Loading (%)",
+            "status": "Status", "p_from_mw": f"P<sub>from</sub> ({P})", "q_from_mvar": f"Q<sub>from</sub> ({Q})",
+            "p_to_mw": f"P<sub>to</sub> ({P})", "q_to_mvar": f"Q<sub>to</sub> ({Q})",
+            "p_loss_mw": f"P<sub>loss</sub> ({P})", "q_loss_mvar": f"Q<sub>loss</sub> ({Q})",
+            "i_from_ka": "I<sub>from</sub> (kA)", "i_to_ka": "I<sub>to</sub> (kA)"}
+        self.branch_model.scales = {c: f for c, f in [("p_from_mw", kw), ("p_to_mw", kw), ("p_loss_mw", kw),
+                                                      ("q_from_mvar", kvar), ("q_to_mvar", kvar),
+                                                      ("q_loss_mvar", kvar)] if f != 1.0}
 
     def set_dark_mode(self, dark):
         """Switch between the light and the dark colours, and draw everything again."""
