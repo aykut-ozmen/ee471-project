@@ -28,6 +28,7 @@ class Branch:
     Yij: complex
     Yji: complex
     Yjj: complex
+    shift: float = 0.0       # phase shift in rad: without load, bus j lags bus i by this angle
 
 
 def branch_admittances(tables, idx):
@@ -74,13 +75,13 @@ def branch_admittances(tables, idx):
         # series impedance z_k (complex, pu)
         zk_mag = tr.vk_percent / 100 * (base_mva / tr.sn_mva) * (tr.vn_lv_kv / vb_lv) ** 2
         rk = tr.vkr_percent / 100 * (base_mva / tr.sn_mva) * (tr.vn_lv_kv / vb_lv) ** 2
-        xk = np.sqrt((zk_mag ** 2) - (rk ** 2))
+        xk = np.sqrt(max((zk_mag ** 2) - (rk ** 2), 0.0))     # max: rounding can give -1e-20 when they are equal
         z_k = rk + 1j * xk
 
         # magnetizing admittance Y_m (complex, pu)
         Ym_mag = abs(tr.i0_percent) / 100 * (tr.sn_mva / base_mva) * (vb_lv / tr.vn_lv_kv) ** 2
         gm = tr.pfe_kw / (1000 * base_mva) * (vb_lv / tr.vn_lv_kv) ** 2
-        bm = np.sqrt((Ym_mag ** 2) - (gm ** 2))
+        bm = np.sqrt(max((Ym_mag ** 2) - (gm ** 2), 0.0))
         Y_m = gm - 1j * bm
 
         # off-nominal ratio t, also accounts for per-step phase shift
@@ -102,7 +103,8 @@ def branch_admittances(tables, idx):
         y_series = 1 / z_series
         branches.append(Branch("Transformer", row, h, l,
                                Yii=(y_series + y_shunt) / (abs(t) ** 2), Yij=-y_series / np.conj(t),
-                               Yji=-y_series / t, Yjj=y_series + y_shunt))
+                               Yji=-y_series / t, Yjj=y_series + y_shunt,
+                               shift=np.deg2rad(angle)))
 
     return branches
 
@@ -200,7 +202,7 @@ def bus_data(tables, idx, bus_type=None, loads=None):
     P_spec = -P_load
     Q_spec = -Q_load
     V_mag = np.ones(n)    # flat start: 1 pu ...
-    V_ang = np.zeros(n)   # ... and 0 rad
+    V_ang = np.zeros(n)   # ... and 0 rad (start_angles then follows the slack angle)
 
     for g in tables["Generator"].itertuples():
         if not is_on(g):
@@ -228,6 +230,31 @@ def bus_data(tables, idx, bus_type=None, loads=None):
             V_ang[k] = np.deg2rad(eg.va_degree)
 
     return bus_type, P_spec, Q_spec, V_mag, V_ang
+
+
+def start_angles(branches, bus_type, V_ang):
+    """Starting angles (rad): every bus starts at the angle of its slack, minus the phase shifts
+    of the transformers on the way there.
+
+    With the slack at 0 degrees and no phase shifts this is the usual flat start. Starting at
+    0 degrees when the slack is not at 0 can end in no solution, or in one that can't exist in
+    practice, because the first iteration then sees an enormous power flow next to the slack.
+    """
+    neighbours = {}                          # bus -> (bus next to it, how much that bus lags)
+    for br in branches:
+        neighbours.setdefault(br.i, []).append((br.j, br.shift))
+        neighbours.setdefault(br.j, []).append((br.i, -br.shift))
+
+    angles = V_ang.copy()
+    reached = [k for k, kind in enumerate(bus_type) if kind == "slack"]
+    seen = set(reached)
+    for k in reached:                        # the list grows while we walk outwards from the slack
+        for other, lag in neighbours.get(k, []):
+            if other not in seen:
+                angles[other] = angles[k] - lag
+                seen.add(other)
+                reached.append(other)
+    return angles
 
 
 def q_limits(tables, idx, Q_load):

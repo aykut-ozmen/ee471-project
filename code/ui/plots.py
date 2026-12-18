@@ -1,5 +1,7 @@
 """|V| and angle profile plots (matplotlib inside the Qt window)."""
 
+import warnings
+from contextlib import contextmanager
 from io import BytesIO
 
 import matplotlib
@@ -10,14 +12,31 @@ from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.ticker import FuncFormatter, Locator
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
+from ui.theme import C, light_colours
+
 matplotlib.rcParams["savefig.dpi"] = 200      # saved plots are sharp enough for slides
 matplotlib.rcParams["savefig.bbox"] = "tight"
 matplotlib.rcParams["font.size"] = 8
+# In a very low window a plot may have no room. It is drawn again when there is.
+warnings.filterwarnings("ignore", message="constrained_layout not applied")
 
-V_COLOUR = "#1565c0"
-ANGLE_COLOUR = "#2e7d32"
-VIOLATION_COLOUR = "#c62828"
-LIMIT_COLOUR = "#757575"
+
+def style_axes(ax, grid=True):
+    """Background, text, frame and grid in the colours of the theme. Call it after the labels are set."""
+    ax.set_facecolor(C.SURFACE)
+    ax.tick_params(colors=C.TEXT, which="both")
+    for label in (ax.xaxis.label, ax.yaxis.label, ax.title):
+        label.set_color(C.TEXT)
+    for side in ax.spines.values():
+        side.set_color(C.MUTED)
+    if grid:
+        ax.grid(color=C.PLOT_GRID, alpha=0.3)
+
+
+def style_legend(legend):
+    legend.get_frame().set(facecolor=C.SURFACE, edgecolor=C.BORDER)
+    for text in legend.get_texts():
+        text.set_color(C.TEXT)
 
 
 class BusLocator(Locator):
@@ -69,9 +88,35 @@ class PlotToolbar(NavigationToolbar2QT):
     toolitems = [t for t in NavigationToolbar2QT.toolitems if t[0] in ("Home", "Pan", "Zoom", "Save")]
 
     def save_figure(self, *args):
-        # Saved plots never include the hover box (Save can also be pressed with S or Ctrl+S).
-        self.parent()._hide_hover()
-        return super().save_figure(*args)
+        # Save can also be pressed with S or Ctrl+S.
+        with saved_look(self.parent()):
+            return super().save_figure(*args)
+
+    def update_icons(self):
+        """Draw the icons again after the theme changed (matplotlib makes them light on a dark toolbar)."""
+        for text, _, image, callback in self.toolitems:
+            if text is not None and callback in self._actions:
+                self._actions[callback].setIcon(self._icon(image + ".png"))
+
+
+@contextmanager
+def saved_look(panel):
+    """How a plot is saved: in the light colours, without the hover box, zoomed in as it is on the screen.
+
+    panel has figure, redraw() and _hide_hover().
+    """
+    panel._hide_hover()
+    view = [(ax.get_xlim(), ax.get_ylim()) for ax in panel.figure.axes]
+
+    def redraw():
+        panel.redraw()
+        for ax, (x, y) in zip(panel.figure.axes, view):
+            ax.set_xlim(x)
+            ax.set_ylim(y)
+    with light_colours():
+        redraw()
+        yield
+    redraw()
 
 
 class ProfilePlots(QWidget):
@@ -114,13 +159,15 @@ class ProfilePlots(QWidget):
     def clear(self, text="No results"):
         """Empty plots with a short note in the middle."""
         self.result = None
+        self.empty_text = text
+        self.figure.set_facecolor(C.SURFACE)
         self.hover_artists = []
         for ax in (self.ax_v, self.ax_a):
             ax.clear()
             ax.set_axis_off()
         for t in list(self.figure.texts):
             t.remove()
-        self.figure.text(0.5, 0.5, text, ha="center", va="center", color=LIMIT_COLOUR)
+        self.figure.text(0.5, 0.5, text, ha="center", va="center", color=C.PLOT_LIMIT)
         self.canvas.draw_idle()
 
     def show_result(self, result):
@@ -133,6 +180,7 @@ class ProfilePlots(QWidget):
             return
 
         self.result = result
+        self.figure.set_facecolor(C.SURFACE)
         for t in list(self.figure.texts):
             t.remove()
 
@@ -145,24 +193,24 @@ class ProfilePlots(QWidget):
         ax = self.ax_v
         ax.clear()
         ax.set_axis_on()
-        ax.plot(x, result.vmax_pu, "--", color=LIMIT_COLOUR, lw=1, drawstyle="steps-mid", label="Limits")
-        ax.plot(x, result.vmin_pu, "--", color=LIMIT_COLOUR, lw=1, drawstyle="steps-mid")
-        ax.plot(x, vm, "-o", color=V_COLOUR, lw=1, ms=marker, label="|V|")
+        ax.plot(x, result.vmax_pu, "--", color=C.PLOT_LIMIT, lw=1, drawstyle="steps-mid", label="Limits")
+        ax.plot(x, result.vmin_pu, "--", color=C.PLOT_LIMIT, lw=1, drawstyle="steps-mid")
+        ax.plot(x, vm, "-o", color=C.PLOT_V, lw=1, ms=marker, label="|V|")
         if violation.any():
-            ax.plot(x[violation], vm[violation], "o", color=VIOLATION_COLOUR, ms=marker + 2,
+            ax.plot(x[violation], vm[violation], "o", color=C.BAD, ms=marker + 2,
                     label=f"Violation ({violation.sum()})")
         ax.set_ylabel("|V| (pu)")
         ax.set_title(f"{result.case_name}: bus voltage profile", fontsize=9)
-        ax.grid(alpha=0.3)
-        ax.legend(fontsize=7, loc="best", ncol=3, framealpha=0.8)
+        style_axes(ax)
+        style_legend(ax.legend(fontsize=7, loc="best", ncol=3, framealpha=0.8))
 
         ax = self.ax_a
         ax.clear()
         ax.set_axis_on()
-        ax.plot(x, va, "-o", color=ANGLE_COLOUR, lw=1, ms=marker)
+        ax.plot(x, va, "-o", color=C.PLOT_ANGLE, lw=1, ms=marker)
         ax.set_ylabel("Angle (deg)")
         ax.set_xlabel("Bus")
-        ax.grid(alpha=0.3)
+        style_axes(ax)
         long_names = max(len(name) for name in result.bus_names) > 8
         ax.tick_params(axis="x", labelrotation=90 if long_names else 0)
         label_buses(ax.xaxis, result.bus_names, first=1, rotated=long_names)     # both plots share this axis
@@ -170,12 +218,12 @@ class ProfilePlots(QWidget):
 
         # Hover marks, hidden until the mouse is over a bus. animated=True keeps them
         # out of normal redraws; they are drawn on top of the snapshot instead.
-        self.hover_lines = [a.axvline(1, color=LIMIT_COLOUR, lw=0.8, visible=False, animated=True)
+        self.hover_lines = [a.axvline(1, color=C.PLOT_LIMIT, lw=0.8, visible=False, animated=True)
                             for a in (self.ax_v, self.ax_a)]
         self.hover_box = self.ax_v.annotate(
             "", xy=(1, np.nanmax(vm)), xytext=(12, -12), textcoords="offset points", va="top",
             fontsize=7.5, visible=False, annotation_clip=False, zorder=10, animated=True,
-            bbox=dict(boxstyle="round,pad=0.4", fc="white", ec="0.6", alpha=0.95))
+            color=C.TEXT, bbox=dict(boxstyle="round,pad=0.4", fc=C.SURFACE, ec=C.MUTED, alpha=0.95))
         self.hover_artists = self.hover_lines + [self.hover_box]
         self.hover_bus = None
 
@@ -187,10 +235,17 @@ class ProfilePlots(QWidget):
         """The plots as PNG bytes, for the report. None if there are no results."""
         if self.result is None:
             return None
-        self._hide_hover()
         buffer = BytesIO()
-        self.figure.savefig(buffer, format="png", dpi=150)
+        with saved_look(self):
+            self.figure.savefig(buffer, format="png", dpi=150)
         return buffer.getvalue()
+
+    def redraw(self):
+        """Draw the same again, in the colours that are in use."""
+        if self.result is None:
+            self.clear(self.empty_text)
+        else:
+            self.show_result(self.result)
 
     def _update_layout(self):
         """Work out the margins so titles and labels fit (only needed when the content or size changes)."""

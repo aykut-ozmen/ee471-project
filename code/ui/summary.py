@@ -4,7 +4,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QVBoxLayout, QWidget
 
-from ui.theme import BAD, GOOD
+from ui.theme import C
 
 
 def stage_text(timings_s):
@@ -77,7 +77,9 @@ class SummaryPanel(QWidget):
         for c in range(3):
             grid.setColumnStretch(c, 1)          # three columns of the same width
         self.tiles["loading"] = Tile("Highest branch loading")
-        grid.addWidget(self.tiles["loading"], len(layout_order), 0, 1, 3)
+        grid.addWidget(self.tiles["loading"], len(layout_order), 0, 1, 2)
+        self.tiles["reserve"] = Tile("Reactive power reserve")
+        grid.addWidget(self.tiles["reserve"], len(layout_order), 2)
 
         self.footer = QLabel()
         self.footer.setObjectName("muted")
@@ -102,7 +104,9 @@ class SummaryPanel(QWidget):
         """Fill the tiles from a PowerFlowResult."""
         self.clear()
         t = self.tiles
-        self.title.setText(result.case_name)
+        scaled = result.load_scale != 1 or result.gen_scale != 1
+        self.title.setText(result.case_name + (f"   (loads × {result.load_scale:g}, generator P × {result.gen_scale:g})"
+                                               if scaled else ""))
         n_off = result.bus_types.count("off")
         t["status"].set(status_text, f"{n_off} of {len(result.bus_types)} buses not supplied" if n_off else "",
                         colour=status_colour)
@@ -133,9 +137,9 @@ class SummaryPanel(QWidget):
 
         over, under = result.count_violations()
         if over or under:
-            t["violations"].set(str(over + under), f"{over} over · {under} under", colour=BAD)
+            t["violations"].set(str(over + under), f"{over} over · {under} under", colour=C.BAD)
         else:
-            t["violations"].set("0", "all buses within limits", colour=GOOD)
+            t["violations"].set("0", "all buses within limits", colour=C.GOOD)
 
         flows = result.branch_flows
         if flows["loading_percent"].notna().any():
@@ -144,7 +148,16 @@ class SummaryPanel(QWidget):
             t["loading"].set(f"{top['loading_percent']:.1f} %",
                              f"{top['branch']}, {top['from_bus']} – {top['to_bus']} · "
                              f"{n_over if n_over else 'no'} branch{'' if n_over == 1 else 'es'} above 100%",
-                             colour=BAD if n_over else GOOD)
+                             colour=C.BAD if n_over else C.GOOD)
+
+        if result.n_reserve_buses and result.q_capacity_mvar > 0:
+            part = result.q_reserve_mvar / result.q_capacity_mvar
+            n_max = result.q_limit.count("max")
+            t["reserve"].set(f"{result.q_reserve_mvar:.1f}",
+                             f"MVAr, {part * 100:.0f}% of all Qmax" + (f" · {n_max} at Qmax" if n_max else ""),
+                             colour=C.BAD if part < 0.1 else None,
+                             tooltip="Qmax − Q of the generators that hold a voltage, without the slack. When it is used up,\n"
+                                     "nothing can hold the voltages any more. The Load sweep page shows how close that is.")
 
         if result.limits_source == "manual":
             limits = f"manual, {result.vmin_pu[0]:.3f}–{result.vmax_pu[0]:.3f} pu for every bus"

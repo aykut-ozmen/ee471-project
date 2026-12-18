@@ -71,6 +71,7 @@ def report_html(result, settings, plot_png=None, note=""):
 
     facts = [("Status", status), ("Method", "Newton-Raphson, polar form"),
              ("Tolerance", f"{settings.tol_pu:g}".replace("e-0", "e-") + f" pu, at most {settings.max_iter} iterations"),
+             ("Scale", f"loads × {settings.load_scale:g}, generator P × {settings.gen_scale:g}"),
              ("Generator Q limits", "enforced" if settings.enforce_q_limits else "not enforced"),
              ("Voltage limits", limits)]
     if result.mismatch_history:
@@ -78,10 +79,13 @@ def report_html(result, settings, plot_png=None, note=""):
                   ("Max mismatch", f"{result.max_mismatch_pu:.2e} pu"),
                   ("Solution time", f"{result.total_time_s * 1000:.0f} ms")]
     if result.converged:
-        facts += [("Total P losses", f"{result.p_loss_mw:.3f} MW"),
+        facts += [("Load supplied", f"{result.p_load_mw:.1f} MW, {result.q_load_mvar:.1f} MVAr"),
+                  ("Total P losses", f"{result.p_loss_mw:.3f} MW"),
                   ("Total Q losses", f"{result.q_loss_mvar:.3f} MVAr"),
                   ("Voltage violations", f"{over} over, {under} under"),
-                  ("Overloaded branches", f"{result.count_overloads()}")]
+                  ("Overloaded branches", f"{result.count_overloads()}"),
+                  ("Reactive power reserve", f"{result.q_reserve_mvar:.1f} MVAr of {result.q_capacity_mvar:.1f} MVAr (all Qmax, "
+                                             f"without the slack)")]
 
     name = html.escape(result.case_name or "Power flow")
     parts = [f"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>{name}: power flow report</title>"

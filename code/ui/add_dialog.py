@@ -94,7 +94,7 @@ class AddElementDialog(QDialog):
         self.hint.setObjectName("muted")
         self.problem_label = QLabel()
         self.problem_label.setWordWrap(True)
-        self.problem_label.setStyleSheet("color: #c62828;")
+        self.problem_label.setObjectName("problem")
         self.problem_label.hide()
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)

@@ -10,7 +10,7 @@ For every case it reports:
 - the total active power losses (MW)
 - the total reactive power losses (MVAr)
 
-It also reports the P and Q of the generators, the flow and loading of every line and transformer, and the sensitivity of the voltages to P and Q injections. Networks that are split into islands, have several slack buses or have buses out of service are solved too.
+It also reports the P and Q of the generators, the flow and loading of every line and transformer, and the sensitivity of the voltages to P and Q injections. It can take every element out of service in turn (N−1 sweep), raise the load until the voltage collapses (load sweep with PV curves), and compare versions of a case side by side. Networks that are split into islands, have several slack buses or have buses out of service are solved too.
 
 ## Running the program
 
@@ -50,18 +50,33 @@ python main.py
 3. **Newton-Raphson Solver:**
    - **Tolerance (pu)** is the convergence limit for the largest power mismatch. The default is 1e-6 pu. **Max iterations** is the iteration limit.
    - **Voltage limits (pu):** *From case* uses each bus's `min_vm_pu` and `max_vm_pu` (0.95–1.05 pu where the case has none). The boxes on the right show them, or "varies" if the buses have different limits. *Manual* applies the values typed in the boxes to every bus, and remembers them when you switch back to *From case*.
-   - **Islands:** an island with a generator but no slack is not solved. With this option, the bus of its largest generator becomes the slack.
-   - **Q limits:** keeps the generators within `min_q_mvar` and `max_q_mvar`. Off by default, as in the reference results.
-4. **Run power flow** (or F5) solves the case. The **Results** box has six tabs:
-   - **Summary:** tiles with the status, iterations, max mismatch, solution time, total P and Q losses, the lowest and highest |V|, the number of voltage violations, and the highest branch loading
+   - **Loads ×** and **Generator P ×** multiply P and Q of every load, and P of every generator, in each run. The tables don't change. The generators follow the loads unless *same as loads* is unticked; then the slack supplies the difference.
+   - **Enforce generator Q limits:** keeps the generators within `min_q_mvar` and `max_q_mvar`. Off by default, as in the reference results.
+   - **Pick a slack automatically:** an island with a generator but no slack is not solved. With this option, the bus of its largest generator becomes the slack.
+4. **Run power flow** (or F5) solves the case. The **Results** page has seven tabs:
+   - **Summary:** tiles with the status, iterations, max mismatch, solution time, total P and Q losses, the lowest and highest |V|, the number of voltage violations, the highest branch loading, and the reactive power reserve
    - **Buses:** the type used, |V|, angle, generator P and Q, and voltage limits of every bus. A bus outside its limits has its |V| and status (Overvoltage or Undervoltage) in red. *Show violations only* hides the other buses.
    - **Branches:** P and Q at both ends, losses, currents and loading of every line and transformer. Loadings above 100% are red. *Show overloads only* hides the others.
    - **Profiles:** |V| (with the limits) and angle plotted against the buses. Hover over a bus to read its values. The toolbar zooms, pans and saves the plot as PNG, PDF or SVG. Zooming in labels more buses, down to every one.
-   - **Sensitivity:** a heatmap of how |V| or the angle of each bus changes when another bus injects 1 MVAr or 1 MW more. Blue means it goes up, red means it goes down, in every case. Hover over a cell to read it. *Copy as table* copies the matrix for Excel.
+   - **Where to act:** choose a goal (raise or lower a voltage, relieve a branch, reduce the losses, find the weakest buses), and see at which buses 1 MVAr or 1 MW more helps most. *Find exact amount* works out how much it takes to reach the limit, and *Test it* shows the result on the Compare page. The open case doesn't change.
+   - **Sensitivity:** a heatmap of how |V| or the angle of each bus changes when another bus injects 1 MVAr or 1 MW more. Blue means it goes up, red means it goes down, in every case. Hover over a cell to read it. *Group buses that move together* reorders the buses so that areas show up as blocks along the diagonal. *Relative* shows how far the influence of a bus reaches, whatever its strength. *Copy as table* copies the matrix for Excel.
    - **Convergence:** the largest mismatch at each iteration
-5. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF.
-6. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations.
-7. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
+5. **N−1 sweep** takes every line, transformer or generator out in turn and solves the case again with the same settings.
+   - The worst outages come first: no solution, then part of the network cut off (with the load lost), then new voltage violations and overloads. "New" means that the base case doesn't have them.
+   - Select an outage to read which buses and branches are outside their limits. *Compare with base case* shows it on the Compare page. *Save CSV* saves the whole table.
+6. **Load sweep** raises all the loads together, step by step, until the power flow has no solution.
+   - The generators grow with the loads and keep to their Q limits, unless the boxes are unticked. The steps get smaller near the largest load, which is found to within 0.001.
+   - **PV curves:** |V| of the ticked buses against the load. The critical buses are ticked to begin with. Dotted lines show where generators reach a Q limit.
+   - **Closeness to collapse:** the reactive power reserve, σmin, and where the collapse would be expected at each load (see Modelling).
+   - *Keep as reference* keeps the curves as dashed lines, to see what a change of the case does. *Save CSV* saves every point with |V| of every bus.
+7. **Compare** puts results side by side.
+   - *Keep the latest run as…* stores a run under a name, together with its case. Change the case, run it again, and compare.
+   - **Totals** shows the main numbers of every version. The other tabs compare version A with version B: the voltage profile, the buses, and the lines and transformers.
+   - *Go back to version B* makes the case of that version the open case again.
+8. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF.
+9. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations.
+10. **View → Dark mode** (Ctrl+D) switches the colours, and is remembered. Saved plots and reports always have a white background.
+11. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
 
 ## Files in `code`
 
@@ -70,19 +85,29 @@ python main.py
 | `case_io.py` | `load_case`, `save_case`, `empty_case`: reading and writing JSON cases, one pandas DataFrame per table. Also the list of columns and their default values |
 | `checks.py` | `check_case`, `check_table`: errors and warnings about the input data, before a run and while editing |
 | `topology.py` | `find_islands`: groups of connected buses. `assign_bus_types`: slack, PV or PQ for every bus in this run |
-| `network.py` | `branch_admittances`: the four admittances of every line and transformer. `build_ybus`: bus admittance matrix (sparse). `bus_data`: specified P and Q, starting voltages. `q_limits`: generator Q limits per bus |
+| `network.py` | `branch_admittances`: the four admittances of every line and transformer. `build_ybus`: bus admittance matrix (sparse). `bus_data`: specified P and Q, starting voltages. `start_angles`: starting angles. `q_limits`: generator Q limits per bus |
 | `solver.py` | `power_injections`, `mismatch`, `jacobian_pattern`, `jacobian_sparse`, `newton_raphson`: the polar Newton–Raphson solver. `newton_raphson_q_limits`: the same with generator Q limits. `jacobian` builds the same Jacobian element by element with the textbook loops; it is kept so that the self-check can compare the two |
 | `results.py` | `total_losses`, `branch_flows`, `bus_table`: post-processing of the solution |
-| `sensitivity.py` | `sensitivities`: the inverse of the Jacobian at the solution, split into its blocks |
+| `sensitivity.py` | `sensitivities`: the inverse of the Jacobian at the solution, split into its blocks. `effect_on_voltage`, `effect_on_losses`, `effect_on_loading`: the effect of 1 MW or 1 MVAr at every bus on one number. `closeness_order`: groups buses for the map |
 | `engine.py` | `run_power_flow(tables, settings)`: the one call between the calculation modules and the user interface. Returns a `PowerFlowResult` with the results, stage timings, limit checks and messages |
+| `contingency.py` | `run_n1`: the N−1 sweep. `solve_without_branch`: one branch out of Ybus, starting from the solved case |
+| `load_sweep.py` | `run_sweep`: the load sweep. `collapse_outlook`: where the collapse would be expected |
+| `stability.py` | `voltage_stability`: smallest singular value of the Jacobian, and the critical buses. `determinant_sign`: which part of the PV curve a solution is on |
+| `compare.py` | `compare_buses`, `compare_branches`, `totals_table`: two or more results side by side. `with_injection`, `amount_to_reach`: testing a capacitor or an injection at a bus |
 | `report.py` | `save_report`: the HTML report |
 | `main.py` | Starts the program |
+| `PowerFlowIQ.spec` | Settings for building the executable |
 | `ui/main_window.py` | Main window (PySide6) |
 | `ui/add_dialog.py` | Dialog for adding an element |
 | `ui/table_model.py` | Shows a DataFrame in a sortable, copyable, editable table |
 | `ui/messages_panel.py` | Messages panel |
 | `ui/plots.py` | \|V\| and angle profile plots |
+| `ui/action_panel.py` | Where to act tab |
 | `ui/sensitivity_panel.py` | Sensitivity tab (the heatmap) |
+| `ui/n1_panel.py` | N−1 sweep page |
+| `ui/sweep_panel.py` | Load sweep page |
+| `ui/compare_panel.py` | Compare page |
+| `ui/worker.py` | Runs a calculation in the background, with progress and Stop |
 | `ui/summary.py` | Summary tab (the tiles) |
 | `ui/theme.py` | Colours and stylesheet of the whole program |
 
@@ -125,7 +150,8 @@ Several slack buses in one island are allowed, with a warning. Each one holds it
 
 **Newton–Raphson:**
 - The unknowns are the voltage angles of all non-slack buses and the voltage magnitudes of the PQ buses.
-- The solver starts from a flat start, with the set-point magnitudes at the PV and slack buses and the slack angle from the case.
+- The solver starts from a flat start, with the set-point magnitudes at the PV and slack buses. Every bus starts at the angle of its slack, minus the phase shifts of the transformers on the way there (`start_angles`). Starting at 0° when the slack is not at 0° can end in no solution, or in a wrong one.
+- The equations have more than one solution. A warning says so if the one found is probably not the normal operating point: |V| below 0.5 pu, more than 90° across a branch, or a Jacobian with a negative determinant (the lower part of the PV curve).
 - It stops when the largest mismatch in pu is below the tolerance.
 - The Jacobian is built only from the nonzero entries of Ybus: each J1–J4 formula is evaluated once for all of them, and the result is a sparse matrix. ∂P_i/∂θ_k and the other derivatives are zero unless buses i and k are connected, so J has the same pattern as Ybus (IEEE 300: 3736 entries of 280,900).
 - Where each value goes in J depends only on Ybus and the bus types, not on the voltages. `jacobian_pattern` works it out once per solve, and each iteration only computes the values. This is still the exact Newton–Raphson Jacobian, recomputed in every iteration.
@@ -136,7 +162,19 @@ Several slack buses in one island are allowed, with a warning. Each one holds it
 
 **Branch flows:** with the four admittances of a branch, I_i = Y_ii·V_i + Y_ij·V_j and S_i = V_i · conj(I_i), and the same for the other end. Powers are positive when they flow into the branch. The loading of a line is its larger end current over `max_i_ka`. The loading of a transformer is its larger winding current over its rated current, from `sn_mva`.
 
+**N−1 sweep:** when an outage leaves every bus connected, the bus types and injections stay the same. Only the four stamps of the branch are taken out of Ybus, and Newton–Raphson starts from the voltages of the base case, or from a flat start if that fails. Otherwise (the network splits, or a generator goes) the whole case is worked out again.
+
+**Load sweep:** P and Q of every load, and P of every generator, are multiplied by the load scale. Each run starts from the solution before it. After the first failure, the interval between the last solution and the failure is halved until it is below 0.001. A solution counts only if it is on the upper part of the PV curve and the Q limits settled. The lower part of the curve is not traced.
+
+**Closeness to collapse:**
+- *Reactive power reserve:* the sum of Qmax − Q over the generators that hold a voltage. The slack is left out, because it is never limited.
+- *σmin:* the smallest singular value of the Jacobian. It is zero at the nose of the PV curve. The largest voltage entries of its right singular vector show the critical buses. It is found with the LU factors of J (the largest eigenvalue of J⁻¹J⁻ᵀ), so it stays fast for large networks.
+- *Expected collapse:* two straight lines through the last two points, one through the reserve and one through σmin², each extended to zero. While there is reserve left, the one that gets there first counts. After that, only σmin² counts. The reserve warns early but says nothing about where the problem is. σmin² is accurate only near the nose.
+- If σmin is still far from zero at the last solution, the curve ended where a generator reached its Q limit (a limit-induced bifurcation), and the program says so.
+
 **Sensitivities:** at the solution, [Δθ; Δ|V|] = J⁻¹ · [ΔP; ΔQ]. The blocks of J⁻¹ give ∂θ/∂P, ∂|V|/∂P and ∂|V|/∂Q without any extra power flow.
+- *Where to act:* the effect of every injection on one number y (a voltage, the losses, a loading) is gᵀ·J⁻¹, where g has the derivatives of y with respect to the angles and voltages. It is one solve with Jᵀ, so it takes no longer for large networks than one Newton–Raphson step.
+- *Grouping:* the electrical distance between buses i and j is −log(a_ij · a_ji), with a_ij = S_ij / S_jj from the sensitivity matrix S. The buses are then grouped by average-linkage clustering.
 
 **Extra columns:** besides the course's data format, the program uses `bus_type_override` (Node), `p_mw` and `q_mvar` (ExternalGrid, used when the grid is not the slack), `q_mvar` (Generator, used when its bus is PQ), and `in_service` in every element table. They are added when a case is opened, and saved only if they are used.
 
@@ -155,16 +193,21 @@ All five provided cases were solved from a flat start with tolerance 1e-8 pu.
 
 The branch flows, currents and loadings, and the P and Q of the generators and the slack, agree with the reference tables to better than 1e-6 MW, MVAr, kA and %.
 
-The following were checked against pandapower 3.5.6:
+The following were checked against other programs (pandapower 3.5.6 unless it says NovaSIM) or exact formulas:
 - generator Q limits on IEEE 14, 30, 57 and 118: same voltages and losses. IEEE 300 does not converge with Q limits in either program.
+- the load sweep against NovaSIM, on the IEEE 30-bus example of Experiment 3 with Q limits: |V|, σmin and the reserve agree to all the digits given at every load scale, and so do the critical buses at the largest one.
+- the load sweep of a two-bus system against the exact Pmax for three power factors: within 0.001.
+- the N−1 sweep on all five cases, 874 outages of lines, transformers and generators: both programs agree on which have a solution, with lowest voltages within 1e-6 pu and loadings within 1e-4 %.
 - 300 random combinations of line and transformer outages on IEEE 30 and 118, many of them with de-energised buses: both programs converge on the same cases, with voltages within 2e-7 pu.
 
-With the sparse Ybus and Jacobian, IEEE 300 takes about 16 ms in total on the development machine (`python engine.py`), input checks and branch flows included. The solve itself is about 5 ms. The dense matrices and element-by-element Jacobian of the first-review version took about 160 ms.
+With the sparse Ybus and Jacobian, IEEE 300 takes about 20 ms in total on the development machine (`python engine.py`), input checks and branch flows included. The solve itself is about 5 ms. The dense matrices and element-by-element Jacobian of the first-review version took about 160 ms.
 
 ## Building the executable
 From the `code` folder, with the virtual environment active:
 ```
 pip install pyinstaller
-pyinstaller --onefile --windowed --name PowerFlowIQ main.py
+pyinstaller PowerFlowIQ.spec
 ```
 The executable is created in `code/dist`. Copy it to `release/`, because `dist/` is excluded from the repository.
+
+`PowerFlowIQ.spec` leaves out the parts of Qt and scipy that the program doesn't use, because GitHub refuses files over 100 MB. It also adds the two matplotlib modules that save plots as PDF and SVG, which PyInstaller doesn't find by itself.

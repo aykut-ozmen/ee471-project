@@ -1,30 +1,38 @@
 """Main window of the power flow tool."""
 
 import math
-import traceback
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
-from PySide6.QtCore import QSettings, Qt, QThread, Signal
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter,
-                               QStackedWidget, QTabWidget, QVBoxLayout, QWidget)
+                               QStackedWidget, QTabBar, QTabWidget, QVBoxLayout, QWidget)
 
 from case_io import add_optional_columns, empty_case, load_case, save_case
 from checks import (BUS_COLUMNS, BUS_TYPE_CHOICES, check_case, check_table, missing_parts,
                     name_list)
+from compare import with_injection
+from contingency import outage_case, run_n1
 from engine import (DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Message, Settings, case_voltage_limits, plural,
                     run_power_flow)
+from load_sweep import run_sweep
 from report import save_report
+from ui.action_panel import ActionPanel
 from ui.add_dialog import ELEMENT_WORDS, AddElementDialog
+from ui.compare_panel import ComparePanel, Version
 from ui.messages_panel import MessagesPanel
+from ui.n1_panel import N1Panel
 from ui.plots import ProfilePlots
 from ui.sensitivity_panel import SensitivityPanel
 from ui.summary import SummaryPanel
+from ui.sweep_panel import SweepPanel
 from ui.table_model import DataFrameModel, DataFrameView
-from ui.theme import BAD, GOOD, WARN
+from ui.theme import BADGE_STYLE, C, DARK, LIGHT, apply_theme
+from ui.worker import Worker
 
 INPUT_TABLES = ["Node", "ExternalGrid", "Generator", "Load", "Shunt", "Line", "Transformer"]
 
@@ -54,37 +62,22 @@ STATUS_TEXT = {"over": "Overvoltage", "under": "Undervoltage", "ok": "",
                "off": "De-energised", "out": "Out of service"}
 BRANCH_STATUS_TEXT = {"over": "Overloaded", "ok": "", "off": "Not energised"}
 VIOLATION_TEXTS = [STATUS_TEXT["over"], STATUS_TEXT["under"]]
-VIOLATION_BACKGROUND = QColor("#ffcdd2")   # light red behind |V| and status of a violating bus
 
-BADGE_STYLE = "QLabel {{ background: {bg}; color: white; font-weight: bold; padding: 2px 10px; border-radius: 3px; }}"
+# badge text -> name of its colour in the theme
 BADGE_COLOURS = {
-    "NO RESULTS": "#7b8491",
-    "RUNNING…": "#1565c0",
-    "CONVERGED": GOOD,
-    "NOT CONVERGED": BAD,
-    "NOT SOLVED": BAD,
-    "VIOLATIONS": BAD,
-    "OUT OF DATE": WARN,
+    "NO RESULTS": "BADGE_NEUTRAL",
+    "RUNNING…": "BADGE_BUSY",
+    "CONVERGED": "BADGE_GOOD",
+    "NOT CONVERGED": "BADGE_BAD",
+    "NOT SOLVED": "BADGE_BAD",
+    "VIOLATIONS": "BADGE_BAD",
+    "OUT OF DATE": "BADGE_WARN",
 }
 STATUS_WORDS = {"CONVERGED": "Converged", "NOT CONVERGED": "Not converged", "NOT SOLVED": "Not solved"}
-INVALID_FIELD_STYLE = "QLineEdit { border: 2px solid #c62828; }"
 
 
-class PowerFlowWorker(QThread):
-    """Runs the power flow in a background thread so the window stays responsive."""
-    result_ready = Signal(object)    # a PowerFlowResult
-    crashed = Signal(str)            # traceback text of an unexpected exception
-
-    def __init__(self, tables, settings, parent=None):
-        super().__init__(parent)
-        self.tables = tables
-        self.settings = settings
-
-    def run(self):
-        try:
-            self.result_ready.emit(run_power_flow(self.tables, self.settings))
-        except Exception:
-            self.crashed.emit(traceback.format_exc())
+def badge_style(badge):
+    return BADGE_STYLE.format(bg=getattr(C, BADGE_COLOURS[badge]))
 
 
 class LimitSpinBox(QDoubleSpinBox):
@@ -149,6 +142,7 @@ class MainWindow(QMainWindow):
         self.last_settings = None   # the Settings of that run
         self.worker = None
         self.modified = False          # the case was edited since it was opened
+        self.edited_during_run = False # the case was edited while the power flow was running
         self._pending_dialog = None   # error dialog to show once a run has finished
         self.store = QSettings()  # remembers window size and last folder between sessions
 
@@ -163,6 +157,7 @@ class MainWindow(QMainWindow):
 
         self.show_result(None)
         self._update_actions()
+        self.dark_action.setChecked(self.store.value("dark_mode", "false") == "true")      # as last time
 
     # ------------------------------------------------------------------ layout
     def _build_actions(self):
@@ -187,6 +182,11 @@ class MainWindow(QMainWindow):
         self.run_action.triggered.connect(self.run_power_flow)
         self.addAction(self.run_action)   # F5 works anywhere in the window
 
+        self.dark_action = QAction("&Dark mode", self)
+        self.dark_action.setShortcut(QKeySequence("Ctrl+D"))
+        self.dark_action.setCheckable(True)
+        self.dark_action.toggled.connect(self.set_dark_mode)
+
         self.exit_action = QAction("E&xit", self)
         self.exit_action.setShortcut(QKeySequence.StandardKey.Quit)
         self.exit_action.triggered.connect(self.close)
@@ -200,6 +200,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.report_action)
         file_menu.addSeparator()
         file_menu.addAction(self.exit_action)
+        view_menu = self.menuBar().addMenu("&View")
+        view_menu.addAction(self.dark_action)
 
     def _build_central(self):
         # Top: case data on the left, solver and results on the right.
@@ -219,7 +221,8 @@ class MainWindow(QMainWindow):
         main.addWidget(self.messages)
         main.setStretchFactor(0, 1)
         main.setStretchFactor(1, 0)
-        main.setSizes([600, 140])
+        self.messages.list.setMinimumHeight(44)
+        main.setSizes([620, 120])
         self.setCentralWidget(main)
 
     def _build_case_box(self):
@@ -284,7 +287,30 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(right)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._build_solver_box())
-        layout.addWidget(self._build_results_box(), stretch=1)
+
+        # Below the solver: the results of a run, and the studies that run the case many times.
+        self.pages = QTabWidget()
+        self.pages.setObjectName("pages")
+        page_bar = QTabBar()
+        page_bar.setObjectName("pageBar")
+        page_bar.setDrawBase(False)
+        self.pages.setTabBar(page_bar)
+        self.pages.addTab(self._build_results_page(), "Results")
+        self.n1_panel = N1Panel()
+        self.n1_panel.run_requested.connect(self.run_n1)
+        self.n1_panel.stop_requested.connect(self._stop_job)
+        self.n1_panel.compare_requested.connect(self.compare_outage)
+        self.n1_panel.csv_requested.connect(self.save_csv_dialog)
+        self.pages.addTab(self.n1_panel, "N−1 sweep")
+        self.sweep_panel = SweepPanel()
+        self.sweep_panel.run_requested.connect(self.run_sweep)
+        self.sweep_panel.stop_requested.connect(self._stop_job)
+        self.sweep_panel.csv_requested.connect(self.save_csv_dialog)
+        self.pages.addTab(self.sweep_panel, "Load sweep")
+        self.compare_panel = ComparePanel()
+        self.compare_panel.restore_requested.connect(self.restore_version)
+        self.pages.addTab(self.compare_panel, "Compare")
+        layout.addWidget(self.pages, stretch=1)
         return right
 
     def _build_solver_box(self):
@@ -334,15 +360,47 @@ class MainWindow(QMainWindow):
         limits_row.addStretch()
         form.addRow("Voltage limits (pu)", limits_row)
 
-        self.auto_slack_check = QCheckBox("Pick a slack automatically in islands without one")
+        # What to multiply the loads and generators by in a run. The case itself stays as it is.
+        self.load_scale_spin, self.gen_scale_spin = QDoubleSpinBox(), QDoubleSpinBox()
+        for spin in (self.load_scale_spin, self.gen_scale_spin):
+            spin.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)
+            spin.setRange(0.0, 100.0)
+            spin.setDecimals(3)
+            spin.setSingleStep(0.05)
+            spin.setValue(1.0)
+            spin.setFixedWidth(70)
+        self.load_scale_spin.setToolTip("P and Q of every load are multiplied by this in each run. The tables don't change.")
+        self.gen_scale_spin.setToolTip("P of every generator is multiplied by this in each run. The tables don't change.")
+        self.same_scale_check = QCheckBox("same as loads")
+        self.same_scale_check.setToolTip("The generators share the added load in proportion to their P, as in NovaSIM.\n"
+                                         "Without this, the slack supplies all of it.")
+        self.same_scale_check.setChecked(True)
+        self.load_scale_spin.valueChanged.connect(self._scale_changed)
+        self.same_scale_check.toggled.connect(self._scale_changed)
+        self._scale_changed()
+        scale_row = QHBoxLayout()
+        scale_row.addWidget(self.load_scale_spin)
+        scale_row.addSpacing(12)
+        scale_row.addWidget(QLabel("Generator P ×"))
+        scale_row.addWidget(self.gen_scale_spin)
+        scale_row.addWidget(self.same_scale_check)
+        scale_row.addStretch()
+        form.addRow("Loads ×", scale_row)
+
+        self.auto_slack_check = QCheckBox("Pick a slack automatically")
         self.auto_slack_check.setToolTip("An island with a generator but no slack is not solved by default.\n"
                                          "With this on, the bus of its largest generator becomes the slack.")
-        form.addRow("Islands", self.auto_slack_check)
 
-        self.q_limits_check = QCheckBox("Keep generators within min_q_mvar and max_q_mvar")
-        self.q_limits_check.setToolTip("A PV bus that would pass a limit becomes PQ with Q fixed at that limit, and goes\n"
-                                       "back to PV when its voltage allows it. The network is solved again after each change.")
-        form.addRow("Q limits", self.q_limits_check)
+        self.q_limits_check = QCheckBox("Enforce generator Q limits")
+        self.q_limits_check.setToolTip("Keeps the generators within min_q_mvar and max_q_mvar. A PV bus that would pass a limit\n"
+                                       "becomes PQ with Q fixed at that limit, and goes back to PV when its voltage allows it.\n"
+                                       "The network is solved again after each change.")
+        options_row = QHBoxLayout()
+        options_row.addWidget(self.q_limits_check)
+        options_row.addSpacing(12)
+        options_row.addWidget(self.auto_slack_check)
+        options_row.addStretch()
+        form.addRow("Options", options_row)
 
         self.run_button = QPushButton("Run power flow (F5)")
         self.run_button.setObjectName("primary")
@@ -350,8 +408,8 @@ class MainWindow(QMainWindow):
         form.addRow(self.run_button)
         return box
 
-    def _build_results_box(self):
-        box = QGroupBox("Results")
+    def _build_results_page(self):
+        page = QWidget()
         self.result_tabs = QTabWidget()
 
         # Summary
@@ -415,6 +473,12 @@ class MainWindow(QMainWindow):
         self.plots = ProfilePlots()
         self.result_tabs.addTab(self.plots, "Profiles")
 
+        # Where a little more Q or P helps most
+        self.actions = ActionPanel()
+        self.actions.test_requested.connect(self.test_injection)
+        self.actions.exact_requested.connect(self.find_exact_amount)
+        self.result_tabs.addTab(self.actions, "Where to act")
+
         # Voltage sensitivities, from the Jacobian at the solution
         self.sensitivity = SensitivityPanel()
         self.result_tabs.addTab(self.sensitivity, "Sensitivity")
@@ -426,18 +490,18 @@ class MainWindow(QMainWindow):
         )
         self.result_tabs.addTab(DataFrameView(self.convergence_model, stretch_last=False), "Convergence")
 
-        layout = QVBoxLayout(box)
+        layout = QVBoxLayout(page)
         layout.addWidget(self.result_tabs)
-        return box
+        return page
 
     def _build_status_bar(self):
         self.status_badge = QLabel()
         self.status_detail = QLabel()
         self.alarm_badge = QLabel()               # shown only when there are voltage violations
-        self.alarm_badge.setStyleSheet(BADGE_STYLE.format(bg=BADGE_COLOURS["VIOLATIONS"]))
+        self.alarm_badge.setStyleSheet(badge_style("VIOLATIONS"))
         self.alarm_badge.hide()
         self.stale_badge = QLabel("OUT OF DATE")   # shown when the case changed after the last run
-        self.stale_badge.setStyleSheet(BADGE_STYLE.format(bg=BADGE_COLOURS["OUT OF DATE"]))
+        self.stale_badge.setStyleSheet(badge_style("OUT OF DATE"))
         self.stale_badge.setToolTip("The case was edited after this run. Press F5 to run it again.")
         self.stale_badge.hide()
         self.case_label = QLabel("No case open")
@@ -450,7 +514,7 @@ class MainWindow(QMainWindow):
 
     def _set_badge(self, text, detail=""):
         self.status_badge.setText(text)
-        self.status_badge.setStyleSheet(BADGE_STYLE.format(bg=BADGE_COLOURS[text]))
+        self.status_badge.setStyleSheet(badge_style(text))
         self.status_detail.setText(detail)
 
     def _update_actions(self):
@@ -462,6 +526,8 @@ class MainWindow(QMainWindow):
         self.new_action.setEnabled(not running)
         self.save_action.setEnabled(self.tables is not None)
         self.report_action.setEnabled(self.result is not None and not running)
+        self.n1_panel.set_can_run(can_run)
+        self.sweep_panel.set_can_run(can_run)
         self._update_element_buttons()
 
     def _update_element_buttons(self):
@@ -502,8 +568,9 @@ class MainWindow(QMainWindow):
                                   f"{len(tables['Transformer'])} transformers.")
         self.messages.add_messages([Message(level, text) for level, text in check_case(tables)])
 
-    def _show_case(self, tables, path):
-        """Make `tables` the open case. path is None for a new case that has no file yet."""
+    def _show_case(self, tables, path, keep_versions=False):
+        """Make `tables` the open case. path is None for a new case that has no file yet.
+        The versions on the Compare page are forgotten, unless the new case is one of them."""
         add_optional_columns(tables)
         self.tables = tables
         self.case_path = path
@@ -514,6 +581,15 @@ class MainWindow(QMainWindow):
         self._show_case_limits()
         self._update_title()
         self.show_result(None)   # results of the previous case no longer apply
+        self.n1_panel.set_counts(tables)
+        if keep_versions:                        # the studies stay, also as a reference for the next ones
+            self.n1_panel.mark_stale()
+            self.sweep_panel.mark_stale()
+            self.compare_panel.set_latest(None, None, None)
+        else:
+            self.n1_panel.clear()
+            self.sweep_panel.clear()
+            self.compare_panel.forget_all()
         self._update_actions()
 
     def _show_table(self, name):
@@ -578,7 +654,7 @@ class MainWindow(QMainWindow):
         if path.suffix.lower() != ".html":
             path = path.with_name(path.name + ".html")
         note = ("The case was edited after this run, so the results don't include the latest changes."
-                if self.stale_badge.isVisible() else "")
+                if not self.stale_badge.isHidden() else "")
         try:
             save_report(path, self.result, self.last_settings, self.plots.png(), note)
         except OSError as error:
@@ -614,7 +690,7 @@ class MainWindow(QMainWindow):
         except ValueError:
             valid = False
         if not valid:
-            self.tol_edit.setStyleSheet(INVALID_FIELD_STYLE)
+            self.tol_edit.setStyleSheet(f"QLineEdit {{ border: 2px solid {C.BAD}; }}")
             self.tol_edit.setFocus()
             self.messages.add("error", f"Tolerance '{text}' is not valid. "
                                        f"Enter a positive number such as 1e-6.")
@@ -624,7 +700,8 @@ class MainWindow(QMainWindow):
 
         settings = Settings(tol_pu=tol, max_iter=self.iter_spin.value(),
                             auto_slack=self.auto_slack_check.isChecked(),
-                            enforce_q_limits=self.q_limits_check.isChecked())
+                            enforce_q_limits=self.q_limits_check.isChecked(),
+                            load_scale=self.load_scale_spin.value(), gen_scale=self.gen_scale_spin.value())
         if self.limits_combo.currentText() == "Manual":
             vmin, vmax = self.vmin_spin.value(), self.vmax_spin.value()
             if vmin >= vmax:
@@ -633,6 +710,13 @@ class MainWindow(QMainWindow):
                 return None
             settings.manual_vmin_pu, settings.manual_vmax_pu = vmin, vmax
         return settings
+
+    def _scale_changed(self):
+        """The generators follow the scale of the loads, unless the box is unticked."""
+        same = self.same_scale_check.isChecked()
+        self.gen_scale_spin.setEnabled(not same)
+        if same:
+            self.gen_scale_spin.setValue(self.load_scale_spin.value())
 
     def _limits_mode_changed(self, mode):
         """Manual brings back the last manual pair. From case shows the limits of the case."""
@@ -669,23 +753,43 @@ class MainWindow(QMainWindow):
         if settings is None:
             return
 
-        # The worker gets its own copy, so the tables can be edited while it runs.
-        tables = {name: df.copy() for name, df in self.tables.items()}
-        self.worker = PowerFlowWorker(tables, settings, self)
-        self.worker.result_ready.connect(self._on_result)
-        self.worker.crashed.connect(self._on_crash)
-        self.worker.finished.connect(self._on_worker_finished)
+        tables = self._copy_of_case()
+        self.run_tables, self.run_settings = tables, settings
+        self._start_job(lambda progress: run_power_flow(tables, settings), self._on_result,
+                        f"tolerance {settings.tol_pu:g} pu, max {settings.max_iter} iterations", is_run=True)
 
-        self.last_settings = settings        # the report says which settings the results belong to
-        self._set_badge("RUNNING…", f"tolerance {settings.tol_pu:g} pu, "
-                                    f"max {settings.max_iter} iterations")
+    def _copy_of_case(self):
+        """A copy of the open case for a worker, so that the tables can be edited while it runs."""
+        return {name: df.copy() for name, df in self.tables.items()}
+
+    def _start_job(self, function, on_result, detail, on_progress=None, on_end=None, is_run=False):
+        """Run function(progress) in the background, one job at a time. on_result gets what it returns.
+        is_run: a normal power flow, whose results go on the Results page (not a study)."""
+        self.job_is_run = is_run
+        self.worker = Worker(function, self)
+        self.worker.result_ready.connect(on_result)
+        self.worker.crashed.connect(self._on_crash)
+        if on_progress is not None:
+            self.worker.progressed.connect(on_progress)
+        self.job_ended = on_end
+        self.worker.finished.connect(self._on_worker_finished)
+        self.edited_during_run = False
+        self.badge_before_job = (self.status_badge.text(), self.status_detail.text())
+        self._set_badge("RUNNING…", detail)
         QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         self._update_actions()
         self.worker.start()
 
+    def _stop_job(self):
+        if self.worker is not None:
+            self.worker.stop()
+
     def _on_result(self, result):
+        self.last_settings = self.run_settings   # the report says which settings the results belong to
         self.messages.add_messages(result.messages)
         self.show_result(result)
+        self.compare_panel.set_latest(self.run_tables, result, self.run_settings)
+        self.stale_badge.setVisible(self.edited_during_run)
         errors = [m.text for m in result.messages if m.level == "error"]
         if errors:
             self._pending_dialog = ("warning", "\n\n".join(errors), None)
@@ -693,14 +797,19 @@ class MainWindow(QMainWindow):
     def _on_crash(self, trace):
         last_line = trace.strip().splitlines()[-1]
         self.messages.add("error", f"Internal error: {last_line}")
-        self.show_result(None)
-        self._set_badge("NOT SOLVED", "internal error, see Messages")
-        self._pending_dialog = ("critical", f"The power flow stopped with an error:\n{last_line}", trace)
+        if self.job_is_run:
+            self.show_result(None)
+            self._set_badge("NOT SOLVED", "internal error, see Messages")
+        self._pending_dialog = ("critical", f"The calculation stopped with an error:\n{last_line}", trace)
 
     def _on_worker_finished(self):
         self.worker.deleteLater()
         self.worker = None
         QApplication.restoreOverrideCursor()
+        if self.job_ended is not None:
+            self.job_ended()
+        if self.status_badge.text() == "RUNNING…":       # a study: the badge goes back to the last run
+            self._set_badge(*self.badge_before_job)
         self._update_actions()
 
         # Dialogs are shown only after the worker is cleaned up.
@@ -713,6 +822,115 @@ class MainWindow(QMainWindow):
                 box.setDetailedText(details)
             box.exec()
 
+    # ------------------------------------------------------------------ studies
+    def run_n1(self, kinds):
+        """Take every element of these kinds out in turn, in the background."""
+        settings = self._read_settings()
+        if settings is None:
+            return
+        tables = self._copy_of_case()
+        self.study_case = (tables, settings)
+        self.n1_panel.start_progress()
+        self._start_job(lambda progress: run_n1(tables, settings, kinds, progress), self._on_n1_result,
+                        "N−1 sweep", self.n1_panel.show_progress, self.n1_panel.end_progress)
+
+    def _on_n1_result(self, result):
+        self.messages.add_messages(result.messages)
+        self.n1_case = self.study_case
+        self.n1_panel.show_result(result)
+        if self.edited_during_run:
+            self.n1_panel.mark_stale()
+
+    def run_sweep(self, start, stop, step, scale_generators, enforce_q_limits):
+        """Raise the load step by step, in the background."""
+        settings = self._read_settings()
+        if settings is None:
+            return
+        if stop <= start:
+            self.messages.add("error", f"The load sweep must end above the scale it starts from ({start:g}).")
+            return
+        settings = replace(settings, enforce_q_limits=enforce_q_limits)      # the page has its own box for this
+        tables = self._copy_of_case()
+        self.sweep_panel.start_progress()
+        self._start_job(lambda progress: run_sweep(tables, settings, start, stop, step, scale_generators, progress),
+                        self._on_sweep_result, "load sweep", self.sweep_panel.show_progress, self.sweep_panel.end_progress)
+
+    def _on_sweep_result(self, result):
+        self.messages.add_messages(result.messages)
+        self.sweep_panel.show_result(result)
+        if self.edited_during_run:
+            self.sweep_panel.mark_stale()
+
+    def compare_outage(self, table, row):
+        """Show one outage of the N-1 sweep next to the base case, on the Compare page."""
+        tables, settings = self.n1_case
+        base = self.n1_panel.result.base
+        changed = outage_case(tables, table, row)
+        result = run_power_flow(changed, settings, start=base)
+        if not result.converged:                     # as in the sweep: once more from a flat start
+            result = run_power_flow(changed, settings)
+        name = f"{tables[table]['name'].iloc[row]} out"
+        self.compare_panel.keep("N−1 base case", Version("", tables, base, settings))
+        self.compare_panel.keep(name, Version("", changed, result, settings))
+        self.compare_panel.refresh(a="N−1 base case", b=name)
+        self.pages.setCurrentWidget(self.compare_panel)
+
+    def find_exact_amount(self):
+        latest = self.compare_panel.latest
+        if latest is not None:
+            self.actions.find_amount(latest.tables, latest.settings)
+
+    def test_injection(self, bus, quantity, amount):
+        """Solve a copy of the case with more Q or P at one bus, and compare it with the last run."""
+        latest = self.compare_panel.latest
+        if latest is None:
+            return
+        tables, settings = latest.tables, latest.settings
+        changed = with_injection(tables, bus, quantity, amount, settings.load_scale)
+        result = run_power_flow(changed, settings, start=latest.result)
+        if not result.converged:
+            result = run_power_flow(changed, settings)
+        name = f"{amount:+g} {'MVAr' if quantity == 'Q' else 'MW'} at {bus}"
+        self.compare_panel.keep("Before", latest)
+        self.compare_panel.keep(name, Version("", changed, result, settings))
+        self.compare_panel.refresh(a="Before", b=name)
+        self.messages.add("info", f"Tested {name}: " + (f"P losses {latest.result.p_loss_mw:.3f} → {result.p_loss_mw:.3f} MW, "
+                                  f"voltage violations {sum(latest.result.count_violations())} → "
+                                  f"{sum(result.count_violations())}. The open case didn't change."
+                                  if result.converged else "no solution."))
+        self.pages.setCurrentWidget(self.compare_panel)
+
+    def restore_version(self, version):
+        """Make the case of a version that was kept the open case again."""
+        if self.worker is not None:
+            self.messages.add("warning", "Wait until the calculation has finished, then go back.")
+            return
+        if self._may_discard_changes():
+            tables = {name: df.copy() for name, df in version.tables.items()}
+            self._show_case(tables, self.case_path, keep_versions=True)
+            self.modified = True                     # not the same as the file any more
+            self._update_title()
+            self.messages.add("info", f"The open case is now the one of \"{version.name}\". Press F5 to run it.")
+
+    def save_csv_dialog(self, table, name):
+        """Save a table of results as a CSV file."""
+        case = str(self.tables["Network"]["name"][0]) if self.tables is not None else "case"
+        path, _ = QFileDialog.getSaveFileName(self, "Save CSV", str(Path(self._start_folder()) / f"{case} {name}.csv"),
+                                              "CSV files (*.csv)")
+        if path:
+            self.save_csv(table, path)
+
+    def save_csv(self, table, path):
+        path = Path(path)
+        if path.suffix.lower() != ".csv":
+            path = path.with_name(path.name + ".csv")
+        try:
+            table.to_csv(path, index=False, encoding="utf-8-sig")      # with a BOM, so that Excel reads "°"
+        except OSError as error:
+            self._report_error("Could not save the file", f"Could not write {path.name}: {error}")
+            return
+        self.messages.add("info", f"Saved {path.name}.")
+
     # ------------------------------------------------------------------ results
     def show_result(self, result):
         """Fill the results box and the status line. None clears them."""
@@ -724,6 +942,7 @@ class MainWindow(QMainWindow):
         self._fill_bus_table()
         self._fill_branch_table()
         self.plots.show_result(result)     # clears itself unless the result converged
+        self.actions.show_result(result)
         self.sensitivity.show_result(result)
 
         if result is None:
@@ -738,7 +957,8 @@ class MainWindow(QMainWindow):
             status = "NOT CONVERGED"
         else:
             status = "NOT SOLVED"
-        self.summary.show_result(result, STATUS_WORDS[status], BADGE_COLOURS[status])
+        self.status_text = STATUS_WORDS[status]
+        self._fill_summary()
 
         time_ms = result.total_time_s * 1000
         if result.mismatch_history:
@@ -798,8 +1018,13 @@ class MainWindow(QMainWindow):
         self._show_case_limits()           # a limit may have been edited, or a bus added or deleted
         self.modified = True
         self._update_title()
+        if self.worker is not None:
+            self.edited_during_run = True  # the run has its own copy of the case, without this change
         if self.result is not None:
             self.stale_badge.show()
+        self.n1_panel.mark_stale()
+        self.n1_panel.set_counts(self.tables)
+        self.sweep_panel.mark_stale()
 
     def _base_kv(self):
         """{bus name: base voltage}, which the checks need."""
@@ -888,6 +1113,9 @@ class MainWindow(QMainWindow):
         file_name = self.case_path.name if self.case_path else "not saved yet"
         self.case_label.setText(f"{name} · {plural(len(self.tables['Node']), 'bus')} · {file_name}")
 
+    def _fill_summary(self):
+        self.summary.show_result(self.result, self.status_text, C.GOOD if self.result.converged else C.BAD)
+
     def _fill_bus_table(self):
         """Show all buses, or only the violating ones when the filter is ticked."""
         buses = self.bus_results
@@ -911,15 +1139,31 @@ class MainWindow(QMainWindow):
         """Light red behind the loading and status of an overloaded branch."""
         df = self.branch_model.dataframe()
         if column in ("loading_percent", "status") and df["status"].iat[row] == BRANCH_STATUS_TEXT["over"]:
-            return VIOLATION_BACKGROUND
+            return QColor(C.BAD_BACKGROUND)
         return None
 
     def _bus_background(self, row, column):
         """Light red behind |V| and status of a bus outside its voltage limits."""
         df = self.bus_model.dataframe()
         if column in ("vm_pu", "status") and df["status"].iat[row] in VIOLATION_TEXTS:
-            return VIOLATION_BACKGROUND
+            return QColor(C.BAD_BACKGROUND)
         return None
+
+    def set_dark_mode(self, dark):
+        """Switch between the light and the dark colours, and draw everything again."""
+        self.store.setValue("dark_mode", "true" if dark else "false")
+        apply_theme(QApplication.instance(), DARK if dark else LIGHT)
+        self.status_badge.setStyleSheet(badge_style(self.status_badge.text()))
+        self.alarm_badge.setStyleSheet(badge_style("VIOLATIONS"))
+        self.stale_badge.setStyleSheet(badge_style("OUT OF DATE"))
+        self.messages.update_colours()
+        self.n1_panel.update_colours()
+        if self.result is not None:
+            self._fill_summary()
+        for panel in (self.plots, self.actions, self.sensitivity, self.compare_panel.plot, self.sweep_panel.pv_plot,
+                      self.sweep_panel.collapse_plot):
+            panel.redraw()
+            panel.toolbar.update_icons()
 
     # ------------------------------------------------------------------ helpers
     def _ask(self, text, buttons):

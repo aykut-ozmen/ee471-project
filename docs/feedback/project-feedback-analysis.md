@@ -1,4 +1,4 @@
-# Project feedback analysis: power flow tool (10 Dec 2026, updated 17 Dec)
+# Project feedback analysis: power flow tool (10 Dec 2026, updated 18 Dec)
 
 The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-notes.md).
 
@@ -18,6 +18,9 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 - **Transmission systems only** (14 Dec): IEEE33 isn't added as a test case. From the IEEE33 study: the sensitivity matrix comes after the solver work, the what-if overlay and injection window are noted, bus grouping is for later (`claude/ieee33-study-for-power-flow-tool.md`).
 - **GUI look** (14 Dec): a clean light theme on Qt's Fusion style, the same on every PC.
 - **Night session** (17 Dec, 01:30–03:00): for this session only, Claude writes the code in full, engine included, without skeletons. The plan and the log are in `docs/night-session-2026-12-17.md`, which also records what Claude wrote for the AI Usage Statement.
+- **NovaSIM** (17 Dec): later on, bring over the NovaSIM capabilities used in the lab experiments. The list is in §2.8.
+- **Night session** (18 Dec, from 01:05): again, Claude writes the code in full. N−1 sweep, what-if comparison, load scale, load sweep with PV curves and closeness to collapse, goal-based sensitivities, two reviews, dark mode. Log: `docs/night-session-2026-12-18.md`, with recommendations for what could come next.
+- **Closeness to collapse** (18 Dec): starts with the reactive power reserve and switches to σmin, as concluded in the Experiment 3 report.
 - **Name** (14 Dec): the program is **PowerFlow IQ** and the final executable `release/PowerFlowIQ.exe`. The first-review build stays as `release/PowerFlowFirstReview.exe`.
 
 ## 1. Themes that came up most
@@ -116,9 +119,24 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 
 | # | Item | From |
 |---|---|---|
-| X1 | Location/zone analysis: grouping buses using extra data. The professor and the assistant will look into it | P1 |
-| X2 | Bring over the methods from the IEEE 33-bus study done with Somayyeh Hoca, applied to the transmission cases (IEEE33 itself isn't a test case; see `claude/ieee33-study-for-power-flow-tool.md`). The sensitivity matrix is **done** (17 Dec, Sensitivity tab); the what-if overlay, injection window and bus grouping are not | P2 |
+| X1 | Location/zone analysis: grouping buses using extra data. The professor and the assistant will look into it. Since 18 Dec the sensitivity map can order the buses by electrical distance, so areas show up as blocks; there are no zones yet | P1 |
+| X2 | Bring over the methods from the IEEE 33-bus study done with Somayyeh Hoca, applied to the transmission cases (IEEE33 itself isn't a test case; see `claude/ieee33-study-for-power-flow-tool.md`). **Done:** the sensitivity matrix (17 Dec), the what-if overlay (18 Dec, Compare page) and, instead of the injection window, the exact injection that reaches a limit (18 Dec, Where to act). Bus grouping only as an order in the map | P2 |
 | X3 | The tool is framed as a situational awareness tool | P5 |
+
+### 2.8 NovaSIM capabilities used in the lab (noted 17 Dec)
+
+Source: the manuals and exported files of Experiments 1–3 in `G:\My Drive\EE\ee471\Lab`. N1–N3 are done (18 Dec), checked against the Experiment 3 files.
+
+| # | NovaSIM capability | Used in | In PowerFlow IQ now |
+|---|---|---|---|
+| N1 | Continuation power flow: scale the loads and the generator P by λ from a start to an end value in steps. Loads and generators can be chosen, rows add up over several runs, failed steps stay in the table | Exp 2, 3 | **Done** (18 Dec): Load sweep page, and Loads × in the solver box. Only all loads together, not chosen ones |
+| N2 | PV curves for chosen ("watched") buses, λmax and the critical bus | Exp 3 | **Done** (18 Dec) |
+| N3 | Closeness to collapse at each λ: smallest singular value of the Jacobian (σmin), reactive reserve Σ(Qmax − Qg), lowest \|V\|, generators at a Q limit | Exp 3 | **Done** (18 Dec), plus an estimate of where the collapse comes |
+| N4 | Iteration log as CSV: largest ΔP and ΔQ with their buses, largest Δθ and Δ\|V\|, lowest and highest \|V\|, time per part, Q-limit switches | Exp 2, 3 | Partly: largest mismatch per iteration and the Q-limit switches, on screen |
+| N5 | Export the Ybus as CSV (used to find wrong parameters by comparing two matrices) | Exp 1 | No |
+| N6 | Export the power flow results as CSV | Exp 3 | CSV for the N−1 sweep and the load sweep (18 Dec). For a single run: copy from the tables, or the HTML report |
+
+Left out: the fast decoupled method of Experiment 2, because the tool uses Newton–Raphson only.
 
 ## 3. Final demo: what the notes say
 
@@ -194,7 +212,9 @@ Time the Ybus build, the Jacobian build and the linear solve separately on IEEE3
 
 **Progress on 17 Dec (night session):** everything planned for 14–21 Dec on both tracks is in, plus the sensitivity matrix. Left for 18–24 Dec: going through tonight's code, the other extras (N−1 sweep, load scaling, what-if view, injection window), the AI Usage Statement and the `.exe`.
 
-### Ideas that aren't in the notes (Claude's, for the final demo)
+**Progress on 18 Dec (night session):** the extras planned for 22–24 Dec are in: N−1 sweep, load scaling and load sweep, what-if comparison. Also goal-based sensitivities and dark mode. Left: going through the code of both nights, a build of the `.exe` on Windows, the AI Usage Statement, and the recommendations in the log, if any.
+
+### Ideas that aren't in the notes (Claude's, for the final demo; all done on 18 Dec)
 - What-if comparison: solve, change something, solve again, and see the two results side by side.
 - An N−1 sweep: take each line out in turn and list the violations it causes. This fits "situational awareness".
 - Load scaling, to see how far the case can be pushed.

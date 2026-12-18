@@ -4,12 +4,13 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtWidgets import QGroupBox, QListWidget, QListWidgetItem, QMenu, QStyle, QVBoxLayout
 
+from ui.theme import C
+
 LEVEL_ICON = {
     "info": QStyle.StandardPixmap.SP_MessageBoxInformation,
     "warning": QStyle.StandardPixmap.SP_MessageBoxWarning,
     "error": QStyle.StandardPixmap.SP_MessageBoxCritical,
 }
-LEVEL_COLOUR = {"info": None, "warning": QColor("#8a5a00"), "error": QColor("#b71c1c")}
 
 
 class MessagesPanel(QGroupBox):
@@ -28,10 +29,19 @@ class MessagesPanel(QGroupBox):
     def add(self, level, text):
         """Add one message at the bottom of the list. level: "info", "warning" or "error"."""
         item = QListWidgetItem(self.style().standardIcon(LEVEL_ICON[level]), text)
-        if LEVEL_COLOUR[level] is not None:
-            item.setForeground(LEVEL_COLOUR[level])
+        item.setData(Qt.ItemDataRole.UserRole, level)
+        self._colour(item)
         self.list.addItem(item)
         self.list.scrollToBottom()
+
+    def _colour(self, item):
+        colour = {"warning": C.WARN, "error": C.BAD}.get(item.data(Qt.ItemDataRole.UserRole), C.TEXT)
+        item.setForeground(QColor(colour))
+
+    def update_colours(self):
+        """Colour the messages again after the theme changed."""
+        for k in range(self.list.count()):
+            self._colour(self.list.item(k))
 
     def add_messages(self, messages):
         """Add a list of engine.Message objects."""

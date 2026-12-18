@@ -10,8 +10,9 @@ from PySide6.QtGui import QColor, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QStyledItemDelegate,
                                QTableView)
 
+from ui.theme import C
+
 SORT_ROLE = Qt.ItemDataRole.UserRole   # role that returns the raw value, used for sorting
-READ_ONLY_COLOUR = QColor("#7b8491")    # text colour of cells that cannot be edited
 
 
 class DataFrameModel(QAbstractTableModel):
@@ -87,7 +88,7 @@ class DataFrameModel(QAbstractTableModel):
             return str(value) if isinstance(value, Real) else value
         if role == Qt.ItemDataRole.ForegroundRole and self.editable is not None \
                 and not self.is_editable(column):
-            return READ_ONLY_COLOUR
+            return QColor(C.READ_ONLY)
         if role == SORT_ROLE:
             if isinstance(value, Real) and not isinstance(value, bool):
                 return float(value)

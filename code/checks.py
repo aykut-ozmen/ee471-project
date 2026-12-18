@@ -11,7 +11,7 @@ a "warning" means it can, but the value is unusual or probably a mistake.
 import numpy as np
 import pandas as pd
 
-from case_io import TABLE_FIELDS
+from case_io import OPTIONAL_FIELDS, TABLE_FIELDS
 from topology import service_flags
 
 # |V| set-points outside the first range are refused, outside the second one they give a warning.
@@ -65,7 +65,7 @@ def check_table(table, df, base_kv):
         if column not in column_of:
             return np.full(len(df), np.nan)
         values = column_of[column]
-        if values.dtype.kind not in "if":                      # not an int or float column
+        if values.dtype.kind not in "iuf":                      # not an int or float column
             values = pd.to_numeric(pd.Series(values), errors="coerce").to_numpy()
         return values.astype(float)
 
@@ -80,6 +80,18 @@ def check_table(table, df, base_kv):
     for column in NEEDED_NUMBERS.get(table, []):
         if column in column_of:
             flag(~np.isfinite(number(column)), "error", f"{column} is empty or not a number.")
+    # Columns with the wrong kind of value, e.g. text where a number belongs. case_io.tidy_columns
+    # has already corrected the ones that could be corrected.
+    for column, default in {**TABLE_FIELDS[table], **OPTIONAL_FIELDS.get(table, {})}.items():
+        if column not in column_of or isinstance(default, str):
+            continue
+        kind = column_of[column].dtype.kind
+        if isinstance(default, bool) and kind != "b":
+            flag([not isinstance(v, (bool, np.bool_)) for v in column_of[column]], "error",
+                 f"{column} must be true or false.", everywhere=True)
+        elif not isinstance(default, bool) and kind not in "iuf":
+            flag([isinstance(v, str) for v in column_of[column]], "error",
+                 f"{column} has text where a number is needed.", everywhere=True)
 
     if table == "Node":
         flag(number("base_kv") <= 0, "error", "base_kv must be positive.")

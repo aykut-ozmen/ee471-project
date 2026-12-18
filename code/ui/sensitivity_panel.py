@@ -5,17 +5,19 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-from engine import voltage_sensitivities
-from ui.plots import LIMIT_COLOUR, PlotToolbar, label_buses
+from sensitivity import closeness_order, sensitivities_of
+from ui.plots import PlotToolbar, label_buses, style_axes
+from ui.theme import C
 
-# The same colours in every case and view: grey is zero, blue is positive (the voltage or angle
-# goes up), red is negative (it goes down). Darker means stronger.
-ZERO = "#eef0f3"
-BLUES = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#1757ac", "#0e3d7e"]
-REDS = ["#fbd9d7", "#f4b3b0", "#ea8784", "#da5653", "#b3282a", "#7d1517"]
-COLOURS = LinearSegmentedColormap.from_list("down_up", REDS[::-1] + [ZERO] + BLUES)
+
+
+def heat_colours():
+    """The same colours in every case and view: grey is zero, blue is positive (the voltage or angle
+    goes up), red is negative (it goes down). The further from grey, the stronger."""
+    return LinearSegmentedColormap.from_list("down_up", C.REDS[::-1] + [C.ZERO] + C.BLUES)
+
 
 # text in the box, attributes of Sensitivities (matrix, row names, column names), unit, what is injected
 VIEWS = [
@@ -40,8 +42,18 @@ class SensitivityPanel(QWidget):
         self.copy_button = QPushButton("Copy as table")
         self.copy_button.setToolTip("Copies the whole matrix with the bus names. It can be pasted into Excel.")
         self.copy_button.clicked.connect(self.copy_table)
+        self.group_check = QCheckBox("Group buses that move together")
+        self.group_check.setToolTip("Reorders the buses so that the ones that influence each other strongly are next to each\n"
+                                    "other. Areas of the network then show up as blocks along the diagonal.")
+        self.group_check.toggled.connect(self._draw)
+        self.relative_check = QCheckBox("Relative")
+        self.relative_check.setToolTip("Shows every effect as a percentage of the effect at the injection bus itself, so that\n"
+                                       "you see how far the influence of a bus reaches, whatever its strength.")
+        self.relative_check.toggled.connect(self._draw)
         top = QHBoxLayout()
         top.addWidget(self.view_combo)
+        top.addWidget(self.group_check)
+        top.addWidget(self.relative_check)
         top.addStretch()
         top.addWidget(self.copy_button)
 
@@ -76,24 +88,43 @@ class SensitivityPanel(QWidget):
     def _hide_hover(self):
         """Called by the toolbar before saving. There is no hover box here."""
 
+    def redraw(self):
+        if self.sensitivities is not None or self.result is None:       # else it is drawn when the tab opens
+            self._draw()
+
     def _draw(self):
         self.figure.clear()
+        self.figure.set_facecolor(C.SURFACE)
         self.matrix = None
         self.copy_button.setEnabled(False)
         if self.result is not None and self.sensitivities is None:
-            self.sensitivities = voltage_sensitivities(self.result)
+            self.sensitivities = sensitivities_of(self.result)
         _, matrix_name, rows_name, columns_name, unit, factor, injected, quantity = VIEWS[self.view_combo.currentIndex()]
         values = None if self.sensitivities is None else getattr(self.sensitivities, matrix_name) * factor
         if values is None or values.size == 0:
             text = "No results" if values is None else "No bus can change here: there are no PQ buses."
-            self.figure.text(0.5, 0.5, text, ha="center", va="center", color=LIMIT_COLOUR)
+            self.figure.text(0.5, 0.5, text, ha="center", va="center", color=C.PLOT_LIMIT)
             self.readout.setText("")
             self.canvas.draw_idle()
             return
 
-        self.matrix = values
         self.rows = getattr(self.sensitivities, rows_name)
         self.columns = getattr(self.sensitivities, columns_name)
+        self.relative = self.relative_check.isChecked()
+        if self.relative:
+            # each column as a percentage of its strongest effect (normally at the bus itself)
+            strongest = np.abs(values).max(axis=0)
+            values = values / np.where(strongest > 0, strongest, 1.0) * 100
+            unit = "% of the strongest effect of the bus"
+        if self.group_check.isChecked():
+            order = {}
+            for names, square in [("pq_names", self.sensitivities.dv_dq), ("non_slack_names", self.sensitivities.dtheta_dp)]:
+                if names in (rows_name, columns_name):
+                    order[names] = closeness_order(square)
+            values = values[np.ix_(order[rows_name], order[columns_name])]
+            self.rows = [self.rows[k] for k in order[rows_name]]
+            self.columns = [self.columns[k] for k in order[columns_name]]
+        self.matrix = values
 
         # A few very sensitive buses would make all the others look the same, so the colours
         # stop at the 99th percentile. The readout always shows the real value.
@@ -102,11 +133,12 @@ class SensitivityPanel(QWidget):
         extend = {(True, True): "both", (True, False): "max", (False, True): "min"}.get((above, below), "neither")
 
         ax = self.figure.add_subplot()
-        image = ax.imshow(values, cmap=COLOURS, norm=Normalize(-top, top), aspect="auto", interpolation="nearest")
+        image = ax.imshow(values, cmap=heat_colours(), norm=Normalize(-top, top), aspect="auto", interpolation="nearest")
         bar = self.figure.colorbar(image, ax=ax, extend=extend, pad=0.02)
         if values.min() > -0.01 * top:
             bar.ax.set_ylim(0, top)            # nothing visibly red: show only the blue half of the scale
-        bar.set_label(unit)
+        bar.set_label(unit, color=C.TEXT)
+        bar.ax.tick_params(colors=C.TEXT)
         bar.outline.set_visible(False)
         ax.set_title(f"{self.result.case_name}: change of {quantity} for 1 "
                      f"{'MVAr' if injected == 'Q' else 'MW'} more injected", fontsize=9)
@@ -116,6 +148,7 @@ class SensitivityPanel(QWidget):
         ax.tick_params(axis="y", labelsize=7)
         label_buses(ax.xaxis, self.columns, first=0, rotated=True)
         label_buses(ax.yaxis, self.rows, first=0, rotated=True)
+        style_axes(ax, grid=False)
         for side in ax.spines.values():
             side.set_visible(False)
         ax.tick_params(length=0)
@@ -135,8 +168,11 @@ class SensitivityPanel(QWidget):
 
     def _describe(self, a, b):
         view = VIEWS[self.view_combo.currentIndex()]
-        unit, injected, quantity = view[4], view[6], view[7]
+        injected, quantity = view[6], view[7]
         what = "MVAr" if injected == "Q" else "MW"
+        if self.relative:
+            return (f"Q or P at {self.columns[b]}: the effect on {quantity} at {self.rows[a]} is {self.matrix[a, b]:.1f}% "
+                    f"of its strongest effect.")
         value = self.matrix[a, b] / view[5]
         amount = f"{value:+.6f} pu" if quantity == "|V|" else f"{value:+.5f}°"
         return f"1 {what} more at {self.columns[b]} changes {quantity} at {self.rows[a]} by {amount}."
@@ -149,8 +185,8 @@ class SensitivityPanel(QWidget):
             self.readout.setText(self._describe(a, b))
 
     def copy_table(self):
-        """The matrix in its real unit (pu or degrees per MW or MVAr), tab separated."""
-        factor = VIEWS[self.view_combo.currentIndex()][5]
+        """The matrix in its real unit (pu or degrees per MW or MVAr, or % if relative), tab separated."""
+        factor = 1.0 if self.relative else VIEWS[self.view_combo.currentIndex()][5]
         lines = ["\t".join(["bus"] + list(self.columns))]
         for name, row in zip(self.rows, self.matrix / factor):
             lines.append("\t".join([name] + [f"{v:.8g}" for v in row]))

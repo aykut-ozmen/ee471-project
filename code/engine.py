@@ -9,7 +9,8 @@ messages. The engine decides what the messages say; the user interface only
 displays them.
 
 This file only calls the functions in checks.py, topology.py, network.py,
-solver.py, results.py and sensitivity.py, times them and packs their outputs.
+solver.py and results.py, times them and packs their outputs. The studies that go further
+(sensitivity.py, contingency.py, load_sweep.py, compare.py) start from its results.
 """
 
 import math
@@ -20,11 +21,12 @@ import numpy as np
 import pandas as pd
 
 from checks import check_case, name_list
-from network import branch_admittances, bus_data, bus_index, bus_loads, build_ybus, q_limits
-from solver import (QLimitResult, largest_mismatch, newton_raphson, newton_raphson_q_limits,
+from network import (branch_admittances, bus_data, bus_index, bus_loads, build_ybus, q_limits,
+                     start_angles)
+from solver import (ZERO_VOLTAGE, QLimitResult, largest_mismatch, newton_raphson, newton_raphson_q_limits,
                     power_injections)
 from results import branch_flows, total_losses
-from sensitivity import sensitivities
+from stability import on_lower_branch
 from topology import assign_bus_types, buses_in_service, find_islands, service_flags
 
 
@@ -32,6 +34,8 @@ DEFAULT_VMIN_PU = 0.95   # voltage limits for buses that have none in the case f
 DEFAULT_VMAX_PU = 1.05
 MAX_LOADING_PERCENT = 100.0   # a line or transformer above this is overloaded
 LIMIT_MARGIN_PU = 1e-6   # a bus exactly at its limit (within rounding) is not a violation
+LOW_VOLTAGE_PU = 0.5     # a solution with |V| below this, or with more than 90 degrees across a
+MAX_ANGLE_DEG = 90.0     # branch, is probably not the normal operating point (see check_plausible)
 
 
 @dataclass
@@ -46,6 +50,9 @@ class Settings:
     auto_slack: bool = False
     # Keep the generators within min_q_mvar and max_q_mvar (PV buses become PQ at a limit).
     enforce_q_limits: bool = False
+    # P and Q of every load, and P of every generator, are multiplied by these.
+    load_scale: float = 1.0
+    gen_scale: float = 1.0
 
 
 @dataclass
@@ -53,6 +60,29 @@ class Message:
     """One line in the messages panel."""
     level: str                  # "info", "warning" or "error"
     text: str
+
+
+@dataclass
+class SolvedNetwork:
+    """The network behind a converged result, for the studies that go on from it (sensitivities,
+    N-1 sweep, closeness to collapse). Only the buses that were solved, all in pu and rad."""
+    tables: dict             # the case, with the loads and generators already scaled
+    settings: Settings
+    idx: dict                # bus name -> bus number, for all the buses
+    on: list                 # bus numbers of the solved buses; the arrays below are in this order
+    branches: list           # network.Branch of every line and transformer that conducts
+    Ybus: object
+    Y_branch: object
+    start_types: list        # bus types before the Q limits were looked at
+    bus_type: list           # bus types at the end (a PV bus at a Q limit is "pq")
+    at_limit: list           # "max", "min" or ""
+    P_spec: np.ndarray
+    Q_spec: np.ndarray
+    Q_min: np.ndarray
+    Q_max: np.ndarray
+    V_set: np.ndarray        # start voltages: the set-points of the PV and slack buses, else 1
+    V_mag: np.ndarray        # the solution
+    V_ang: np.ndarray
 
 
 @dataclass
@@ -84,10 +114,21 @@ class PowerFlowResult:
     p_gen_mw: np.ndarray = None
     q_gen_mvar: np.ndarray = None
     q_limit: list = field(default_factory=list)            # "max" or "min": PV bus made PQ at that limit, else ""
+    q_settled: bool = True                                 # False: buses kept switching between PV and PQ
 
     # totals
     p_loss_mw: float = math.nan
     q_loss_mvar: float = math.nan
+    p_load_mw: float = math.nan                            # the loads that are supplied, after scaling
+    q_load_mvar: float = math.nan
+    load_scale: float = 1.0
+    gen_scale: float = 1.0
+
+    # Reactive power reserve: what the generators that hold a voltage can still add, the sum of
+    # Qmax - Q. The slack is left out, because it is never limited. See q_reserve.
+    q_reserve_mvar: float = math.nan
+    q_capacity_mvar: float = math.nan                      # sum of the Qmax of the same generators
+    n_reserve_buses: int = 0                               # number of buses in the two sums
 
     # voltage limits and the check against them, one entry per bus
     vmin_pu: np.ndarray = None
@@ -104,8 +145,8 @@ class PowerFlowResult:
     # Its column "status" is "over" (loading above 100%), "ok", or "off" (carries nothing).
     branch_flows: pd.DataFrame = None
 
-    # what voltage_sensitivities needs from the solved network (only for a converged run)
-    solved_network: dict = None
+    # the network the results belong to (only for a converged run)
+    network: SolvedNetwork = None
 
     messages: list = field(default_factory=list)
 
@@ -263,11 +304,70 @@ def report_q_limits(q_run, on, Q_min, Q_max, Q_load, result, settings):
         result.warning(f"{plural(len(held), 'bus')} can't hold the voltage set-point because of a Q limit: " +
                        name_list([f"{names[a]} (Q{q_run.at_limit[a]} {q_gen[a]:.1f} MVAr)" for a in held]) + ".")
     if not q_run.settled:
-        result.warning("The Q limits did not settle: some buses kept switching between PV and PQ.")
+        result.warning("The Q limits did not settle: some buses kept switching between PV and PQ. There may be no "
+                       "operating point with these limits and this load.")
     slack = outside(("slack",))
     if slack:
         result.warning(f"The slack is outside its Q limits: {name_list([describe(a) for a in slack])}. "
                        f"The slack has to balance the network, so it is not limited.")
+
+
+def q_reserve(on, start_types, Q_max, Q_load, result):
+    """Reactive power reserve of the buses that started as PV, see PowerFlowResult.q_reserve_mvar.
+    A generator beyond its Qmax (the limits are not enforced) counts as zero."""
+    held = [a for a, kind in enumerate(start_types) if kind == "pv" and np.isfinite(Q_max[a])]
+    q_max = (Q_max[held] + Q_load[held]) * result.base_mva
+    q_gen = result.q_gen_mvar[[on[a] for a in held]]
+    result.n_reserve_buses = len(held)
+    result.q_capacity_mvar = float(q_max.sum())
+    result.q_reserve_mvar = float(np.maximum(q_max - q_gen, 0.0).sum())
+
+
+def check_plausible(branches, result):
+    """Warn if the solution is probably not the normal operating point.
+
+    The power flow equations have more than one solution. The normal one has voltages near 1 pu
+    and small angles across the branches, and a Jacobian with a positive determinant.
+    Newton-Raphson can also end at another one, where the network can't be operated.
+    """
+    low = [k for k, v in enumerate(result.vm_pu) if v < LOW_VOLTAGE_PU]
+    i = np.array([br.i for br in branches], dtype=int)
+    j = np.array([br.j for br in branches], dtype=int)
+    shift = np.rad2deg([br.shift for br in branches])
+    across = (result.va_deg[i] - result.va_deg[j] - shift + 180) % 360 - 180      # within -180 ... 180
+    wide = np.flatnonzero(np.abs(across) > MAX_ANGLE_DEG)            # NaN (not energised) is never wide
+    reasons = []
+    if low:
+        reasons.append(f"|V| is below {LOW_VOLTAGE_PU} pu at {name_list([result.bus_names[k] for k in low])}")
+    if len(wide):
+        pairs = [f"{result.bus_names[i[b]]} – {result.bus_names[j[b]]}" for b in wide]
+        reasons.append(f"the angle across {name_list(pairs)} is more than {MAX_ANGLE_DEG:g}°")
+    if on_lower_branch(result.network):
+        reasons.append("it is on the lower part of the PV curve (the determinant of the Jacobian is negative)")
+    if reasons:
+        result.warning(f"This solution is probably not the normal operating point: {', and '.join(reasons)}. "
+                       f"The equations have more than one solution, and Newton-Raphson can end at the wrong one.")
+
+
+def scaled_case(tables, settings, result):
+    """The case with its loads and generators multiplied by the scales in the settings.
+    The tables themselves are not changed."""
+    result.load_scale, result.gen_scale = settings.load_scale, settings.gen_scale
+    if settings.load_scale == 1 and settings.gen_scale == 1:
+        return tables
+    load, gen = tables["Load"].copy(), tables["Generator"].copy()
+    load["p_mw"] = load["p_mw"] * settings.load_scale
+    load["q_mvar"] = load["q_mvar"] * settings.load_scale
+    gen["p_mw"] = gen["p_mw"] * settings.gen_scale
+    result.info(f"Scaled for this run: loads × {settings.load_scale:g}, generator P × {settings.gen_scale:g}. "
+                f"The case itself is not changed.")
+    if settings.gen_scale > 1 and "max_p_mw" in gen.columns:
+        above = service_flags(gen) & (gen["p_mw"] > gen["max_p_mw"]).to_numpy(dtype=bool) \
+                & ~(tables["Generator"]["p_mw"] > gen["max_p_mw"]).to_numpy(dtype=bool)
+        if above.any():
+            texts = [f"{g.name} ({g.p_mw:.1f} > {g.max_p_mw:g} MW)" for g in gen[above].itertuples()]
+            result.warning(f"At this scale {plural(len(texts), 'generator')} would be above max_p_mw: {name_list(texts)}.")
+    return {**tables, "Load": load, "Generator": gen}
 
 
 def check_loading(result):
@@ -282,8 +382,36 @@ def check_loading(result):
         result.warning(f"{plural(len(over), 'branch')} loaded above {MAX_LOADING_PERCENT:g}%: {name_list(shown)}.")
 
 
-def run_power_flow(tables, settings=None):
+def starting_point(start, islands, bus_type, V_mag, V_ang):
+    """Starting voltages and Q limits taken from an earlier result of the same network.
+
+    |V| is taken over only at the PQ buses and the angle everywhere except at the slack, because
+    the set-points belong to this run. Also says which PV buses were at a Q limit there.
+    An island whose slack was not the slack before keeps its flat start: the old angles belong
+    to another reference.
+    """
+    V_mag, V_ang = V_mag.copy(), V_ang.copy()
+    solved = np.isfinite(start.vm_pu)
+    for island in islands:
+        slacks = [k for k in island.buses if bus_type[k] == "slack"]
+        if any(start.bus_types[k] != "slack" or abs(start.va_deg[k] - np.rad2deg(V_ang[k])) > 1e-6 for k in slacks):
+            solved[island.buses] = False
+    pq = np.array([kind == "pq" for kind in bus_type])
+    free = np.array([kind in ("pq", "pv") for kind in bus_type])
+    V_mag[pq & solved] = start.vm_pu[pq & solved]
+    V_ang[free & solved] = np.deg2rad(start.va_deg[free & solved])
+    at_limit = [limit if kind == "pv" and s else "" for kind, limit, s in zip(bus_type, start.q_limit, solved)]
+    for k, limit in enumerate(at_limit):
+        if limit:
+            V_mag[k] = start.vm_pu[k]
+    return V_mag, V_ang, at_limit
+
+
+def run_power_flow(tables, settings=None, start=None):
     """Solve the case in `tables` with `settings` and return a PowerFlowResult.
+
+    start: an earlier converged result of a case with the same buses. The iterations then start
+    from its voltages instead of the flat start, which helps close to the largest possible load.
 
     Problems the user can fix (no slack bus, no convergence, ...) are returned
     as error or warning messages. Programming errors are raised as exceptions.
@@ -306,6 +434,7 @@ def run_power_flow(tables, settings=None):
         result.timings_s["total"] = perf_counter() - t_start
         return result
     result.base_mva = float(tables["Network"]["base_mva"][0])
+    tables = scaled_case(tables, settings, result)
 
     # 1. Topology: which buses are connected, and the type of each bus
     t = perf_counter()
@@ -337,6 +466,10 @@ def run_power_flow(tables, settings=None):
     t = perf_counter()
     P_load, Q_load = bus_loads(tables, idx)
     bus_type, P_spec, Q_spec, V_mag, V_ang = bus_data(tables, idx, bus_type, (P_load, Q_load))
+    V_ang = start_angles(branches, bus_type, V_ang)
+    V_set, at_limit = V_mag, None
+    if start is not None and start.converged and start.bus_names == result.bus_names:
+        V_mag, V_ang, at_limit = starting_point(start, islands, bus_type, V_mag, V_ang)
     Q_min, Q_max = q_limits(tables, idx, Q_load)
     result.timings_s["bus data"] = perf_counter() - t
 
@@ -353,8 +486,10 @@ def run_power_flow(tables, settings=None):
         if settings.enforce_q_limits:
             V_mag, V_ang, iters, converged, history, nr_timings, q_run = newton_raphson_q_limits(
                 Ybus, on_types, P_on, Q_on, Q_min, Q_max, V_mag[on], V_ang[on],
-                tol=settings.tol_pu, max_iter=settings.max_iter)
+                tol=settings.tol_pu, max_iter=settings.max_iter, V_set=V_set[on],
+                at_limit=None if at_limit is None else [at_limit[k] for k in on])
         else:
+            V_mag = np.where([kind == "pv" for kind in bus_type], V_set, V_mag)   # no limits: PV buses hold |V|
             V_mag, V_ang, iters, converged, history, nr_timings = newton_raphson(
                 Ybus, on_types, P_on, Q_on, V_mag[on], V_ang[on],
                 tol=settings.tol_pu, max_iter=settings.max_iter)
@@ -374,14 +509,26 @@ def run_power_flow(tables, settings=None):
     result.max_mismatch_pu = result.mismatch_history[-1]
     result.n_solves = q_run.solve_of[-1]
     result.history_solve = q_run.solve_of
+    result.q_settled = q_run.settled
     result.q_limit = [""] * len(bus_type)
     for k, kind, limit in zip(on, q_run.bus_type, q_run.at_limit):
         result.bus_types[k] = kind
         result.q_limit[k] = limit
+    # |V| >= 0 and angles within -180 ... 180 degrees, whatever values the iterations ended with
+    V_mag, V_ang = np.abs(V_mag), np.angle(V_mag * np.exp(1j * V_ang))
     result.vm_pu = np.full(len(bus_type), np.nan)       # NaN stays at the buses that were not solved
     result.va_deg = np.full(len(bus_type), np.nan)
     result.vm_pu[on] = V_mag
     result.va_deg[on] = np.rad2deg(V_ang)
+
+    zero = [result.bus_names[k] for k in on if result.vm_pu[k] < ZERO_VOLTAGE]
+    if result.converged and zero:
+        result.converged = False
+        result.timings_s["total"] = perf_counter() - t_start
+        result.error(f"Newton-Raphson ended at a solution with |V| = 0 at {name_list(zero)}. It satisfies the equations, "
+                     f"but no network can run like that. The case may have no real solution, e.g. too much load, "
+                     f"or wrong data.")
+        return result
 
     # 5. Losses (only meaningful for a converged solution)
     if result.converged:
@@ -432,13 +579,18 @@ def run_power_flow(tables, settings=None):
         result.error(text)
         return result
 
-    result.solved_network = {"Ybus": Ybus, "bus_type": q_run.bus_type,
-                             "bus_names": [result.bus_names[k] for k in on],
-                             "V_mag": V_mag, "V_ang": V_ang, "base_mva": result.base_mva}
+    result.network = SolvedNetwork(
+        tables=tables, settings=settings, idx=idx, on=on, branches=branches, Ybus=Ybus, Y_branch=Y_branch,
+        start_types=on_types, bus_type=q_run.bus_type, at_limit=q_run.at_limit, P_spec=P_on, Q_spec=Q_on,
+        Q_min=Q_min, Q_max=Q_max, V_set=V_set[on], V_mag=V_mag, V_ang=V_ang)
 
     # 6. Generator output and Q limits
+    result.p_load_mw = float(P_load[on].sum() * result.base_mva)
+    result.q_load_mvar = float(Q_load[on].sum() * result.base_mva)
     source_output(tables, idx, on, Ybus, V_mag, V_ang, P_load, Q_load, result)
     report_q_limits(q_run, on, Q_min, Q_max, Q_load[on], result, settings)
+    q_reserve(on, on_types, Q_max, Q_load[on], result)
+    check_plausible(branches, result)
 
     # 7. Branch flows and loading
     result.branch_flows = flows
@@ -448,12 +600,6 @@ def run_power_flow(tables, settings=None):
     result.vmin_pu, result.vmax_pu = voltage_limits(tables, result.bus_names, settings, result)
     check_voltage_limits(result)
     return result
-
-
-def voltage_sensitivities(result):
-    """Sensitivities of the voltages to P and Q injections, for a converged result.
-    Kept out of run_power_flow so that a run does not take longer. See sensitivity.py."""
-    return sensitivities(**result.solved_network)
 
 
 if __name__ == "__main__":

@@ -52,8 +52,37 @@ def load_case(path):
     return tables
 
 
+def tidy_columns(tables):
+    """Give every column the kind of value it should have. Changes the tables themselves.
+
+    Numbers written as text ("21.7") become numbers, true/false written as text or as 1/0 becomes
+    True/False, and bus names become text. A column with anything else in it is left as it is,
+    and checks.py then reports it.
+    """
+    flags = {"true": True, "1": True, "1.0": True, "false": False, "0": False, "0.0": False}
+    for name, fields in TABLE_FIELDS.items():
+        for column, default in {**fields, **OPTIONAL_FIELDS.get(name, {})}.items():
+            if name not in tables or column not in tables[name].columns:
+                continue
+            values = tables[name][column]
+            if isinstance(default, bool):
+                if values.dtype != bool:
+                    as_flags = values.map(lambda v: flags.get(str(v).lower()))
+                    if as_flags.notna().all():
+                        tables[name][column] = as_flags.astype(bool)
+            elif isinstance(default, str):
+                if pd.api.types.is_numeric_dtype(values) and values.notna().all():
+                    tables[name][column] = values.map(lambda v: str(int(v)) if v == int(v) else str(v))
+            elif not pd.api.types.is_numeric_dtype(values):
+                numbers = pd.to_numeric(values, errors="coerce")
+                if (numbers.notna() | values.isna()).all():
+                    tables[name][column] = numbers.astype(float)
+
+
 def add_optional_columns(tables):
-    """Add the OPTIONAL_FIELDS columns that the case does not have. Changes the tables themselves."""
+    """Add the OPTIONAL_FIELDS columns that the case does not have, and tidy the other columns
+    (see tidy_columns). Changes the tables themselves."""
+    tidy_columns(tables)
     for name, fields in OPTIONAL_FIELDS.items():
         for column, value in fields.items():
             if column not in tables[name].columns:

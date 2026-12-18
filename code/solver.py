@@ -18,6 +18,10 @@ V_MARGIN = 1e-6
 MAX_SOLVES = 30           # stop switching after this many solves
 MAX_RETURNS = 3           # a bus may go back to PV this many times; after that it stays PQ
 
+# |V| = 0 satisfies the equations at a bus without load or generation, but no network runs like
+# that. A solution with |V| below this (pu) is not accepted.
+ZERO_VOLTAGE = 0.01
+
 
 def power_injections(Ybus, V_mag, V_ang):
     """Calculated P and Q injected at every bus (pu) for the given voltages."""
@@ -28,7 +32,6 @@ def power_injections(Ybus, V_mag, V_ang):
 
 def mismatch(P_spec, Q_spec, P_calc, Q_calc, non_slack, pq):
     """Mismatch vector: [dP of non-slack buses, dQ of PQ buses]."""
-    # TODO 14: dP = ... (only non_slack buses), dQ = ... (only pq buses)
     dP = P_spec[non_slack] - P_calc[non_slack]
     dQ = Q_spec[pq] - Q_calc[pq]
     return np.concatenate([dP, dQ])
@@ -236,8 +239,8 @@ def newton_raphson(Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol=1e-8, max_i
             best_mismatch, best_V = history[-1], (V_mag.copy(), V_ang.copy())
         if it == max_iter:
             break
-        if not np.isfinite(history[-1]) or history[-1] > DIVERGENCE_FACTOR * history[0]:
-            break                                    # diverging: no point in going on
+        if not np.isfinite(history[-1]) or history[-1] > DIVERGENCE_FACTOR * history[0] or np.any(V_mag == 0):
+            break                                    # diverging: no point in going on (and J divides by |V|)
 
         t = perf_counter()
         J = jacobian_sparse(pattern, V_mag, V_ang, P_calc, Q_calc)
@@ -274,11 +277,14 @@ class QLimitResult:
 
 
 def newton_raphson_q_limits(Ybus, bus_type, P_spec, Q_spec, Q_min, Q_max, V_mag, V_ang,
-                            tol=1e-8, max_iter=20):
+                            tol=1e-8, max_iter=20, V_set=None, at_limit=None):
     """Newton-Raphson power flow in which the generators keep to their Q limits.
 
     Q_min, Q_max: the lowest and highest Q that can be injected at each bus (pu), with the
     loads of the bus already subtracted, so they compare directly with Q_calc.
+    V_set, at_limit: only for starting from an earlier solution (the load sweep does). V_set has
+    the voltage set-points, because V_mag then holds the earlier voltages. at_limit says which
+    buses were at a limit there ("max", "min" or ""), so that those start as PQ straight away.
 
     1. Solve with newton_raphson.
     2. Compare every bus that started as PV with its limits:
@@ -292,48 +298,72 @@ def newton_raphson_q_limits(Ybus, bus_type, P_spec, Q_spec, Q_min, Q_max, V_mag,
     """
     bus_type = list(bus_type)
     Q_spec = Q_spec.copy()
-    V_set = V_mag.copy()                              # voltage set-points of the PV buses
+    V_set = V_mag.copy() if V_set is None else V_set  # voltage set-points of the PV buses
     pv_buses = [k for k, t in enumerate(bus_type) if t == "pv"]
-    at_limit = [""] * len(bus_type)
+    at_limit = list(at_limit) if at_limit is not None else [""] * len(bus_type)
+    for k in pv_buses:                                # buses that start at a limit
+        if at_limit[k]:
+            limit = Q_max[k] if at_limit[k] == "max" else Q_min[k]
+            if np.isfinite(limit):
+                bus_type[k], Q_spec[k] = "pq", limit
+            else:                                     # its generator is gone, and the limit with it
+                at_limit[k], V_mag = "", np.where(np.arange(len(V_mag)) == k, V_set, V_mag)
     returns = [0] * len(bus_type)                     # how often each bus went back to PV
     switches, solve_of, history, timings = [], [], [], {}
     total_iterations = 0
 
     for solve in range(1, MAX_SOLVES + 1):
-        V_mag, V_ang, iters, converged, new_history, new_timings = newton_raphson(
-            Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol, max_iter)
+        try:
+            V_mag, V_ang, iters, converged, new_history, new_timings = newton_raphson(
+                Ybus, bus_type, P_spec, Q_spec, V_mag, V_ang, tol, max_iter)
+        except np.linalg.LinAlgError:
+            if solve == 1:
+                raise                                 # wrong data, as in newton_raphson
+            converged, settled = False, True          # J became singular after the last switch
+            history.append(np.inf)
+            solve_of.append(solve)
+            break
         total_iterations += iters
         history += new_history
         solve_of += [solve] * len(new_history)
         for part, seconds in new_timings.items():
             timings[part] = timings.get(part, 0.0) + seconds
         settled = True
-        if not converged:
+        if not converged or V_mag.min() < ZERO_VOLTAGE:
             break
 
+        # Work out all the changes first. They are applied only if another solve follows, so
+        # that the voltages returned always belong to the bus types returned.
+        changes = []                                  # (bus, "max", "min" or "pv")
+        stuck = False                                 # a bus should go back to PV, but did so too often
         _, Q_calc = power_injections(Ybus, V_mag, V_ang)
         for k in pv_buses:
             if bus_type[k] == "pv":
                 if Q_calc[k] > Q_max[k] + Q_MARGIN:
-                    bus_type[k], Q_spec[k], at_limit[k] = "pq", Q_max[k], "max"
+                    changes.append((k, "max"))
                 elif Q_calc[k] < Q_min[k] - Q_MARGIN:
-                    bus_type[k], Q_spec[k], at_limit[k] = "pq", Q_min[k], "min"
-                else:
-                    continue
-                switches.append((solve, k, at_limit[k]))
-                settled = False
+                    changes.append((k, "min"))
             else:
                 above = V_mag[k] > V_set[k] + V_MARGIN
                 below = V_mag[k] < V_set[k] - V_MARGIN
-                if returns[k] < MAX_RETURNS and ((at_limit[k] == "max" and above)
-                                                 or (at_limit[k] == "min" and below)):
-                    bus_type[k], at_limit[k] = "pv", ""
-                    V_mag[k] = V_set[k]
-                    returns[k] += 1
-                    switches.append((solve, k, "pv"))
-                    settled = False
-        if settled:
+                if (at_limit[k] == "max" and above) or (at_limit[k] == "min" and below):
+                    if returns[k] < MAX_RETURNS:
+                        changes.append((k, "pv"))
+                    else:
+                        stuck = True
+        settled = not changes and not stuck
+        if not changes or solve == MAX_SOLVES:
             break
+
+        for k, what in changes:
+            if what == "pv":
+                bus_type[k], at_limit[k] = "pv", ""
+                V_mag[k] = V_set[k]
+                returns[k] += 1
+            else:
+                bus_type[k], at_limit[k] = "pq", what
+                Q_spec[k] = Q_max[k] if what == "max" else Q_min[k]
+            switches.append((solve, k, what))
 
     return (V_mag, V_ang, total_iterations, converged, history, timings,
             QLimitResult(bus_type, at_limit, switches, solve_of, settled))
