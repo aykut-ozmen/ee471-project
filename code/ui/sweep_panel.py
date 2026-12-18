@@ -118,7 +118,7 @@ class SweepPanel(QWidget):
         self.reference_button.setToolTip("Keeps these curves as dashed lines. Change the case (add a capacitor, for example)\n"
                                          "and run the sweep again to see the difference.")
         self.reference_button.clicked.connect(self._toggle_reference)
-        self.csv_button = QPushButton("Save CSV…")
+        self.csv_button = QPushButton("Save table…")
         self.csv_button.setToolTip("All the points, with |V| of every bus.")
         self.csv_button.clicked.connect(lambda: self.csv_requested.emit(self.result.table(), "load sweep"))
         corner = QWidget()
@@ -182,7 +182,7 @@ class SweepPanel(QWidget):
         self.outage_sweep_button.setToolTip("Runs the full load sweep with the selected element out, and shows its PV curves\n"
                                             "with the ones without any outage as dashed lines. A double-click does the same.")
         self.outage_sweep_button.clicked.connect(self._sweep_outage)
-        self.outage_csv_button = QPushButton("Save CSV…")
+        self.outage_csv_button = QPushButton("Save table…")
         self.outage_csv_button.clicked.connect(
             lambda: self.csv_requested.emit(self.outages.table, "largest load under each outage"))
         buttons = QHBoxLayout()

@@ -4,6 +4,7 @@ import math
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QStackedWidget, QTabBar, QTabWidget, QVBoxLayout, QWidget)
 
 from case_io import EXCEL_SUFFIXES, add_optional_columns, empty_case, load_case, save_case
+from export import save_results, save_table
 from checks import (BUS_COLUMNS, BUS_TYPE_CHOICES, check_case, check_table, missing_parts,
                     name_list)
 from compare import with_injection
@@ -27,16 +29,17 @@ from ui.add_dialog import ELEMENT_WORDS, AddElementDialog
 from ui.compare_panel import ComparePanel, Version
 from ui.messages_panel import MessagesPanel
 from ui.n1_panel import N1Panel
-from ui.plots import ProfilePlots
+from ui.plots import ProfilePlots, style_axes, style_legend
 from ui.sensitivity_panel import SensitivityPanel
 from ui.summary import SummaryPanel
-from ui.sweep_panel import SweepPanel
+from ui.sweep_panel import SweepPanel, SweepPlot
 from ui.table_model import DataFrameModel, DataFrameView
 from ui.theme import BADGE_STYLE, C, DARK, LIGHT, apply_theme
 from ui.worker import Worker
 
 INPUT_TABLES = ["Node", "ExternalGrid", "Generator", "Load", "Shunt", "Line", "Transformer"]
 JSON_FILTER = "JSON case files (*.json)"
+CSV_FILTER = "CSV files (*.csv)"
 EXCEL_FILTER = "Excel workbooks (*.xlsx)"
 CASE_SUFFIXES = (".json", *EXCEL_SUFFIXES)      # files that can be opened
 SAVE_SUFFIXES = (".json", ".xlsx")              # and saved
@@ -149,6 +152,8 @@ class MainWindow(QMainWindow):
         self.worker = None
         self.modified = False          # the case was edited since it was opened
         self.edited_during_run = False # the case was edited while the power flow was running
+        self.case_stale = False        # the case was edited after the last run
+        self.run_state = None          # the solver box as it was for the last run, see _solver_state
         self._pending_dialog = None   # error dialog to show once a run has finished
         self.store = QSettings()  # remembers window size and last folder between sessions
 
@@ -183,6 +188,11 @@ class MainWindow(QMainWindow):
         self.report_action.setShortcut(QKeySequence("Ctrl+P"))
         self.report_action.triggered.connect(self.save_report_dialog)
 
+        self.results_action = QAction("Save res&ults…", self)
+        self.results_action.setShortcut(QKeySequence("Ctrl+E"))
+        self.results_action.setToolTip("All tables of the last run, Ybus included: an Excel workbook, or one CSV file each")
+        self.results_action.triggered.connect(self.save_results_dialog)
+
         self.run_action = QAction("&Run power flow", self)
         self.run_action.setShortcuts([QKeySequence("F5"), QKeySequence("Ctrl+R")])
         self.run_action.triggered.connect(self.run_power_flow)
@@ -204,6 +214,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.save_action)
         file_menu.addSeparator()
         file_menu.addAction(self.report_action)
+        file_menu.addAction(self.results_action)
         file_menu.addSeparator()
         file_menu.addAction(self.exit_action)
         view_menu = self.menuBar().addMenu("&View")
@@ -414,7 +425,69 @@ class MainWindow(QMainWindow):
         self.run_button.setObjectName("primary")
         self.run_button.clicked.connect(self.run_power_flow)
         form.addRow(self.run_button)
+
+        # A change here makes the results out of date, as an edit of the case does
+        for signal in (self.tol_edit.textChanged, self.iter_spin.valueChanged, self.limits_combo.currentTextChanged,
+                       self.vmin_spin.valueChanged, self.vmax_spin.valueChanged, self.load_scale_spin.valueChanged,
+                       self.gen_scale_spin.valueChanged, self.same_scale_check.toggled, self.q_limits_check.toggled,
+                       self.auto_slack_check.toggled):
+            signal.connect(lambda *_: self._update_stale_badge())
         return box
+
+    def _draw_convergence(self, figure):
+        """The largest mismatch at each iteration, on a log scale; one colour per solve when the Q
+        limits made the network be solved again."""
+        r = self.result
+        if r is None or not r.mismatch_history:
+            return "No results"
+        ax = figure.add_subplot()
+        history = np.maximum(np.array(r.mismatch_history, dtype=float), 1e-17)   # log scale: no zeros
+        solves = np.array(r.history_solve) if r.history_solve else np.zeros(len(history), dtype=int)
+        x = np.arange(len(history))
+        for n, solve in enumerate(dict.fromkeys(solves)):
+            part = solves == solve
+            label = f"solve {solve}" if r.n_solves > 1 else "largest mismatch"     # solves count from 1
+            ax.semilogy(x[part], history[part], "o-", ms=4, lw=1.5, color=C.SERIES[n % len(C.SERIES)], label=label)
+            if n:
+                ax.axvline(x[part][0] - 0.5, color=C.MUTED, lw=0.8, ls=":")
+        settings = self.last_settings
+        if settings is not None:
+            ax.axhline(settings.tol_pu, color=C.WARN, lw=1.0, ls="--", label=f"tolerance {settings.tol_pu:g} pu")
+        ax.set_xlabel("Iteration" + (" (all solves, one after the other)" if r.n_solves > 1 else ""))
+        ax.set_ylabel("Largest mismatch (pu)")
+        ax.set_title(f"{r.case_name}: " + ("converged" if r.converged else "not converged")
+                     + f" in {plural(r.iterations, 'iteration')}", fontsize=9, color=C.TEXT)
+        ax.xaxis.get_major_locator().set_params(integer=True)
+        style_axes(ax)
+        style_legend(ax.legend(fontsize=7, loc="lower left"))      # the mismatch starts high on the left
+        return ""
+
+    def _solver_state(self):
+        """What the solver box says, to see whether it changed after a run."""
+        manual = self.limits_combo.currentText() == "Manual"
+        return (self.tol_edit.text().strip(), self.iter_spin.value(), manual,
+                (self.vmin_spin.value(), self.vmax_spin.value()) if manual else None,
+                self.load_scale_spin.value(), self.gen_scale_spin.value(), self.same_scale_check.isChecked(),
+                self.q_limits_check.isChecked(), self.auto_slack_check.isChecked())
+
+    def _stale_reasons(self):
+        reasons = ["the case was edited"] if self.case_stale else []
+        if self.run_state is not None and self._solver_state() != self.run_state:
+            reasons.append("the solver settings changed")
+        return reasons
+
+    def _update_stale_badge(self):
+        """OUT OF DATE when the case or the solver settings changed after the run that is shown."""
+        reasons = self._stale_reasons() if self.result is not None else []
+        self.stale_badge.setVisible(bool(reasons))
+        if reasons:
+            self.stale_badge.setToolTip(f"{' and '.join(reasons).capitalize()} after this run. Press F5 to run it again.")
+
+    def _stale_note(self):
+        """For a saved report or results: why they may not match what is on the screen."""
+        reasons = self._stale_reasons() if not self.stale_badge.isHidden() else []
+        return (f"{' and '.join(reasons).capitalize()} after this run, so these results don't include the latest changes."
+                if reasons else "")
 
     def _build_results_page(self):
         page = QWidget()
@@ -496,7 +569,13 @@ class MainWindow(QMainWindow):
             headers={"solve": "Solve", "iteration": "Iteration", "max_mismatch_pu": "Max mismatch (pu)"},
             formats={"max_mismatch_pu": "{:.3e}"},
         )
-        self.result_tabs.addTab(DataFrameView(self.convergence_model, stretch_last=False), "Convergence")
+        self.convergence_plot = SweepPlot(self._draw_convergence)
+        convergence = QSplitter(Qt.Orientation.Horizontal)
+        convergence.setChildrenCollapsible(False)
+        convergence.addWidget(DataFrameView(self.convergence_model, stretch_last=False))
+        convergence.addWidget(self.convergence_plot)
+        convergence.setSizes([260, 640])
+        self.result_tabs.addTab(convergence, "Convergence")
 
         layout = QVBoxLayout(page)
         layout.addWidget(self.result_tabs)
@@ -510,7 +589,6 @@ class MainWindow(QMainWindow):
         self.alarm_badge.hide()
         self.stale_badge = QLabel("OUT OF DATE")   # shown when the case changed after the last run
         self.stale_badge.setStyleSheet(badge_style("OUT OF DATE"))
-        self.stale_badge.setToolTip("The case was edited after this run. Press F5 to run it again.")
         self.stale_badge.hide()
         self.case_label = QLabel("No case open")
         bar = self.statusBar()
@@ -534,6 +612,7 @@ class MainWindow(QMainWindow):
         self.new_action.setEnabled(not running)
         self.save_action.setEnabled(self.tables is not None)
         self.report_action.setEnabled(self.result is not None and not running)
+        self.results_action.setEnabled(self.result is not None and not running)
         self.n1_panel.set_can_run(can_run)
         self.sweep_panel.set_can_run(can_run)
         self._update_element_buttons()
@@ -677,8 +756,7 @@ class MainWindow(QMainWindow):
         path = Path(path)
         if path.suffix.lower() != ".html":
             path = path.with_name(path.name + ".html")
-        note = ("The case was edited after this run, so the results don't include the latest changes."
-                if not self.stale_badge.isHidden() else "")
+        note = self._stale_note()
         try:
             save_report(path, self.result, self.last_settings, self.plots.png(), note)
         except OSError as error:
@@ -781,6 +859,7 @@ class MainWindow(QMainWindow):
 
         tables = self._copy_of_case()
         self.run_tables, self.run_settings = tables, settings
+        self.run_state = self._solver_state()
         self._start_job(lambda progress: run_power_flow(tables, settings), self._on_result,
                         f"tolerance {settings.tol_pu:g} pu, max {settings.max_iter} iterations", is_run=True)
 
@@ -821,7 +900,8 @@ class MainWindow(QMainWindow):
         self.messages.add_messages(result.messages)
         self.show_result(result)
         self.compare_panel.set_latest(self.run_tables, result, self.run_settings)
-        self.stale_badge.setVisible(self.edited_during_run)
+        self.case_stale = self.edited_during_run
+        self._update_stale_badge()
         errors = [m.text for m in result.messages if m.level == "error"]
         if errors:
             self._pending_dialog = ("warning", "\n\n".join(errors), None)
@@ -998,29 +1078,62 @@ class MainWindow(QMainWindow):
             self.messages.add("info", f"The open case is now the one of \"{version.name}\". Press F5 to run it.")
 
     def save_csv_dialog(self, table, name):
-        """Save a table of results as a CSV file."""
+        """Save a table of results as an Excel workbook or a CSV file."""
         case = str(self.tables["Network"]["name"][0]) if self.tables is not None else "case"
-        path, _ = QFileDialog.getSaveFileName(self, "Save CSV", str(Path(self._start_folder()) / f"{case} {name}.csv"),
-                                              "CSV files (*.csv)")
+        path, chosen = QFileDialog.getSaveFileName(self, "Save table", str(Path(self._start_folder()) / f"{case} {name}.xlsx"),
+                                                   f"{EXCEL_FILTER};;{CSV_FILTER}", EXCEL_FILTER)
         if path:
+            if Path(path).suffix.lower() not in (".xlsx", ".csv"):
+                path += ".csv" if chosen == CSV_FILTER else ".xlsx"
             self.save_csv(table, path)
 
     def save_csv(self, table, path):
         path = Path(path)
-        if path.suffix.lower() != ".csv":
+        if path.suffix.lower() not in (".xlsx", ".csv"):
             path = path.with_name(path.name + ".csv")
         try:
-            table.to_csv(path, index=False, encoding="utf-8-sig")      # with a BOM, so that Excel reads "°"
-        except OSError as error:
+            save_table(table, path)
+        except PermissionError:
+            self._report_error("Could not save the file", f"Could not write {path.name}. If it is open in Excel, "
+                                                          f"close it there and save again.")
+            return
+        except (OSError, ImportError) as error:
             self._report_error("Could not save the file", f"Could not write {path.name}: {error}")
             return
         self.messages.add("info", f"Saved {path.name}.")
+
+    def save_results_dialog(self):
+        """Save every table of the last run: an Excel workbook, or one CSV file per table."""
+        if self.result is None:
+            return
+        name = f"{self.result.case_name or 'power flow'} results"
+        path, chosen = QFileDialog.getSaveFileName(self, "Save results", str(Path(self._start_folder()) / f"{name}.xlsx"),
+                                                   f"{EXCEL_FILTER};;CSV files, one per table (*.csv)", EXCEL_FILTER)
+        if path:
+            if Path(path).suffix.lower() not in (".xlsx", ".csv"):
+                path += ".xlsx" if chosen == EXCEL_FILTER else ".csv"
+            self.save_results(path)
+
+    def save_results(self, path):
+        try:
+            written = save_results(self.result, self.last_settings, path)
+        except PermissionError:
+            self._report_error("Could not save the results", f"Could not write {Path(path).name}. If it is open "
+                                                             f"in Excel, close it there and save again.")
+            return
+        except (OSError, ImportError) as error:
+            self._report_error("Could not save the results", f"Could not write {Path(path).name}: {error}")
+            return
+        note = self._stale_note()
+        files = written[0].name if len(written) == 1 else f"{len(written)} files ({written[0].name}, …)"
+        self.messages.add("warning" if note else "info", f"Saved the results to {files}. {note}".strip())
 
     # ------------------------------------------------------------------ results
     def show_result(self, result):
         """Fill the results box and the status line. None clears them."""
         self.result = result
         self.alarm_badge.hide()
+        self.case_stale = False
         self.stale_badge.hide()
         self.bus_results = None
         self.branch_results = None
@@ -1030,6 +1143,7 @@ class MainWindow(QMainWindow):
         self.actions.show_result(result)
         self.sensitivity.show_result(result)
 
+        self.convergence_plot.draw()
         if result is None:
             self.summary.clear()
             self.convergence_model.set_dataframe(None)
@@ -1108,8 +1222,8 @@ class MainWindow(QMainWindow):
         self._update_title()
         if self.worker is not None:
             self.edited_during_run = True  # the run has its own copy of the case, without this change
-        if self.result is not None:
-            self.stale_badge.show()
+        self.case_stale = True
+        self._update_stale_badge()
         self.n1_panel.mark_stale()
         self.n1_panel.set_counts(self.tables)
         self.sweep_panel.set_counts(self.tables)
@@ -1250,7 +1364,7 @@ class MainWindow(QMainWindow):
         if self.result is not None:
             self._fill_summary()
         for panel in (self.plots, self.actions, self.sensitivity, self.compare_panel.plot, self.sweep_panel.pv_plot,
-                      self.sweep_panel.collapse_plot, self.sweep_panel.outage_plot):
+                      self.sweep_panel.collapse_plot, self.sweep_panel.outage_plot, self.convergence_plot):
             panel.redraw()
             panel.toolbar.update_icons()
 

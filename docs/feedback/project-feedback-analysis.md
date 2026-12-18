@@ -98,9 +98,9 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 | R1 | Colour-coded voltage limit violations (red) with an alarm, and a filter for them | A, P1, P2 | **Done**: red cells, red alarm in the status line, "Show violations only" |
 | R2 | Label violations as overvoltage or undervoltage | P7 | **Done** |
 | R3 | Where do the voltage limits come from? | P2 | **Done** (§4.5) |
-| R4 | Status line at the bottom left: CONVERGED in green or NOT CONVERGED in red, plus iterations, time and max mismatch | P1, P4 | **Done**, plus an OUT OF DATE badge when the case is edited after a run |
+| R4 | Status line at the bottom left: CONVERGED in green or NOT CONVERGED in red, plus iterations, time and max mismatch | P1, P4 | **Done**, plus an OUT OF DATE badge when the case or a solver setting is changed after a run (settings since 18 Dec evening) |
 | R5 | Lowest and highest \|V\| | P4 | **Done** (Summary tab) |
-| R6 | Mismatch at each iteration (a convergence graph is optional) | P1 | **Done** as numbers (Convergence tab); no graph |
+| R6 | Mismatch at each iteration (a convergence graph is optional) | P1 | **Done** as numbers (Convergence tab), and since 18 Dec evening also as a log-scale plot next to them |
 | R7 | \|V\| and angle profile plots | P1 | **Done** (Profiles tab, with the limits and violations marked) |
 | R8 | Hover over a point on the profile plot to read that bus's values | P5 | **Done** (fast hover since 14 Dec evening) |
 | R9 | Profile plots stay blank when the solution doesn't converge | P4 | **Done** (bus table too) |
@@ -134,8 +134,8 @@ Source: the manuals and exported files of Experiments 1–3 in `G:\My Drive\EE\e
 | N2 | PV curves for chosen ("watched") buses, λmax and the critical bus | Exp 3 | **Done** (18 Dec) |
 | N3 | Closeness to collapse at each λ: smallest singular value of the Jacobian (σmin), reactive reserve Σ(Qmax − Qg), lowest \|V\|, generators at a Q limit | Exp 3 | **Done** (18 Dec), plus an estimate of where the collapse comes |
 | N4 | Iteration log as CSV: largest ΔP and ΔQ with their buses, largest Δθ and Δ\|V\|, lowest and highest \|V\|, time per part, Q-limit switches | Exp 2, 3 | Partly: largest mismatch per iteration and the Q-limit switches, on screen |
-| N5 | Export the Ybus as CSV (used to find wrong parameters by comparing two matrices) | Exp 1 | No |
-| N6 | Export the power flow results as CSV | Exp 3 | CSV for the N−1 sweep and the load sweep (18 Dec). For a single run: copy from the tables, or the HTML report |
+| N5 | Export the Ybus as CSV (used to find wrong parameters by comparing two matrices) | Exp 1 | **Done** (18 Dec evening): *File → Save results*, with NovaSIM's columns; matches `ybus_original.csv` of IEEE 30 |
+| N6 | Export the power flow results as CSV | Exp 3 | **Done** (18 Dec evening): *File → Save results* as an Excel workbook or CSV files; *Save table* on the N−1 and Load sweep pages |
 
 Left out: the fast decoupled method of Experiment 2, because the tool uses Newton–Raphson only.
 
@@ -216,6 +216,7 @@ Time the Ybus build, the Jacobian build and the linear solve separately on IEEE3
 **Progress on 18 Dec (night session):** the extras planned for 22–24 Dec are in: N−1 sweep, load scaling and load sweep, what-if comparison. Also goal-based sensitivities and dark mode. Left: going through the code of both nights, a build of the `.exe` on Windows, the AI Usage Statement, and the recommendations in the log, if any.
 **Progress on 18 Dec (morning):** Excel cases (D1, D2) and the largest load under each outage (N−1 load limit) are in. Open recommendations: costs on the Compare page (the demo's investment questions), reserve near the weak area, zones (X1).
 **Review on 18 Dec (09:10, on the user's PC):** every function was used in the window; 6 bugs and 5 confusing points found and fixed (the worst: F5 right after a cell edit ran the old value; outages that cut off load counted as secure). Log: `claude/review-2026-12-18.md` (also in the repo under `docs/`), with what was left for the user to decide.
+**Evening of 18 Dec (from 20:06):** saving results and Ybus for other programs (N5, N6), solver settings changes mark the results out of date, a convergence plot (R6), and a test that every plot saves in light colours from dark mode. Log: `claude/evening-session-2026-12-18.md` (also in the repo under `docs/`).
 
 ### Ideas that aren't in the notes (Claude's, for the final demo; all done on 18 Dec)
 - What-if comparison: solve, change something, solve again, and see the two results side by side.

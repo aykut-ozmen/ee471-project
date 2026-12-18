@@ -47,7 +47,7 @@ python main.py
    - **Delete** (or the Delete key) removes the selected elements after asking. Deleting a bus also deletes everything attached to it, and the question lists it all.
    - **Bus type:** the tables list physical elements, and the type of each bus follows from them. `bus_type_override` in the Node table sets the type of a bus to slack, pv or pq instead.
    - A value still being typed in a cell counts when the case is run or saved (F5 doesn't need Enter first).
-   - Every change is checked and logged in Messages, the window title gets a `*`, and an orange **OUT OF DATE** badge shows that the results no longer match the case until you run it again.
+   - Every change is checked and logged in Messages, the window title gets a `*`, and an orange **OUT OF DATE** badge shows that the results no longer match the case until you run it again. The badge also shows when a solver setting (tolerance, voltage limits, Loads ×, Q limits, ...) differs from the last run; its tooltip says which, and it goes away if the setting is put back.
 3. **Newton-Raphson Solver:**
    - **Tolerance (pu)** is the convergence limit for the largest power mismatch. The default is 1e-6 pu. **Max iterations** is the iteration limit.
    - **Voltage limits (pu):** *From case* uses each bus's `min_vm_pu` and `max_vm_pu` (0.95–1.05 pu where the case has none). The boxes on the right show them, or "varies" if the buses have different limits. *Manual* applies the values typed in the boxes to every bus, and remembers them when you switch back to *From case*.
@@ -61,21 +61,21 @@ python main.py
    - **Profiles:** |V| (with the limits) and angle plotted against the buses. Hover over a bus to read its values. The toolbar zooms, pans and saves the plot as PNG, PDF or SVG. Zooming in labels more buses, down to every one.
    - **Where to act:** choose a goal (raise or lower a voltage, relieve a branch, reduce the losses, find the weakest buses), and see at which buses 1 MVAr or 1 MW more helps most. *Find exact amount* works out how much it takes to reach the limit, and *Test it* shows the result on the Compare page. The open case doesn't change. Buses whose voltage a generator or external grid holds are not in the list, because an injection doesn't move it; if one of them is outside its limits, the text says to change its set-point instead.
    - **Sensitivity:** a heatmap of how |V| or the angle of each bus changes when another bus injects 1 MVAr or 1 MW more. Blue means it goes up, red means it goes down, in every case. Hover over a cell to read it. *Group buses that move together* reorders the buses so that areas show up as blocks along the diagonal. *Relative* shows how far the influence of a bus reaches, whatever its strength. *Copy as table* copies the matrix for Excel.
-   - **Convergence:** the largest mismatch at each iteration
+   - **Convergence:** the largest mismatch at each iteration, as a table and as a plot on a log scale with the tolerance dashed. With Q limits, each solve after a PV bus became PQ has its own colour.
 5. **N−1 sweep** takes every line, transformer or generator out in turn and solves the case again with the same settings.
    - The worst outages come first: no solution, then part of the network cut off (with the load lost), then new voltage violations and overloads. "New" means that the base case doesn't have them.
-   - Select an outage to read which buses and branches are outside their limits. *Compare with base case* shows it on the Compare page. *Save CSV* saves the whole table.
+   - Select an outage to read which buses and branches are outside their limits. *Compare with base case* shows it on the Compare page. *Save table* saves the whole table as an Excel workbook or a CSV file.
 6. **Load sweep** raises all the loads together, step by step, until the power flow has no solution.
    - The generators grow with the loads and keep to their Q limits, unless the boxes are unticked. The steps get smaller near the largest load, which is found to within 0.001.
    - **PV curves:** |V| of the ticked buses against the load. The critical buses are ticked to begin with. Dotted lines show where generators reach a Q limit.
    - **Closeness to collapse:** the reactive power reserve, σmin, and where the collapse would be expected at each load (see Modelling).
-   - *Keep as reference* keeps the curves as dashed lines, to see what a change of the case does. *Save CSV* saves every point with |V| of every bus.
+   - *Keep as reference* keeps the curves as dashed lines, to see what a change of the case does. *Save table* saves every point with |V| of every bus (Excel or CSV).
    - **Under each outage:** the same sweep, once without any outage and then with each line or transformer (or generator) out of service in turn. The smallest of the largest loads is the **N−1 load limit**: up to there, the network has a solution after any one of these outages. The bars show the worst outages, starting at the first load scale, so their length is the margin. Red: no solution even at the first scale, so load would have to be cut. Orange: less than 5% margin (WECC asks for a solution at 105% of the peak load after a single outage, TPL-001-WECC-CRT-4 WR3.3). An outage that cuts off buses with load is marked *Load cut off* and left out of the limit and the bars, because no load level avoids it. The table lists every outage with its largest load, the change from no outage, the lowest |V| there, the generators that reach a Q limit just past it, and the buses cut off. *Sweep this outage* (or a double-click) runs the full sweep with that element out and shows its PV curves, with the ones without any outage dashed. On the development PC it takes about 3 s for IEEE 30, 30 s for IEEE 118 and 2 minutes for IEEE 300 (without Q limits).
 7. **Compare** puts results side by side.
    - *Keep the latest run as…* stores a run under a name, together with its case. Change the case, run it again, and compare.
    - **Totals** shows the main numbers of every version, with the settings they depend on (Q limits, voltage limits, load scale), so that versions run differently aren't compared by mistake. The other tabs compare version A with version B: the voltage profile, the buses, and the lines and transformers.
    - *Go back to version B* makes the case of that version the open case again.
-8. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF.
+8. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF. **File → Save results** (Ctrl+E) saves the result tables for other programs: as one Excel workbook (sheets Summary, Buses, Branches, Convergence, Ybus, Messages) or as one CSV file per table (`name_buses.csv`, ...). Ybus is listed as its nonzero elements, one per row (`row_bus_id, row_bus_name, column_bus_id, column_bus_name, real, imaginary`), the same columns as NovaSIM's export, so the two can be compared directly.
 9. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations and overloaded branches.
 10. **View → Dark mode** (Ctrl+D) switches the colours, and is remembered. Saved plots and reports always have a white background.
 11. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
@@ -98,6 +98,7 @@ python main.py
 | `stability.py` | `voltage_stability`: smallest singular value of the Jacobian, and the critical buses. `determinant_sign`, `lower_branch`: which part of the PV curve a solution is on |
 | `compare.py` | `compare_buses`, `compare_branches`, `totals_table`: two or more results side by side. `with_injection`, `amount_to_reach`: testing a capacitor or an injection at a bus |
 | `report.py` | `save_report`: the HTML report |
+| `export.py` | `save_results`: the result tables (and Ybus) as an Excel workbook or CSV files. `save_table`: one table |
 | `main.py` | Starts the program |
 | `PowerFlowIQ.spec` | Settings for building the executable |
 | `ui/main_window.py` | Main window (PySide6) |

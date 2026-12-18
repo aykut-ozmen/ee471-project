@@ -60,7 +60,7 @@ class N1Panel(QWidget):
         self.problems_only = QCheckBox("Show only outages with problems")
         self.problems_only.setChecked(True)
         self.problems_only.toggled.connect(self._fill_table)
-        self.csv_button = QPushButton("Save CSV…")
+        self.csv_button = QPushButton("Save table…")
         self.csv_button.clicked.connect(lambda: self.csv_requested.emit(self.result.table, "N-1 sweep"))
         filter_row = QHBoxLayout()
         filter_row.addWidget(self.problems_only)
