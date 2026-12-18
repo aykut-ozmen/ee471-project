@@ -434,6 +434,11 @@ def run_power_flow(tables, settings=None, start=None):
         result.timings_s["total"] = perf_counter() - t_start
         return result
     result.base_mva = float(tables["Network"]["base_mva"][0])
+    if not all(np.isfinite(s) and s >= 0 for s in (settings.load_scale, settings.gen_scale)):
+        result.error(f"The load and generator scales must be zero or positive numbers "
+                     f"(loads × {settings.load_scale:g}, generator P × {settings.gen_scale:g}).")
+        result.timings_s["total"] = perf_counter() - t_start
+        return result
     tables = scaled_case(tables, settings, result)
 
     # 1. Topology: which buses are connected, and the type of each bus
@@ -565,7 +570,7 @@ def run_power_flow(tables, settings=None, start=None):
 
         # Where the mismatch is largest, as a hint to the cause. The solver returns the
         # voltages of the iteration that came closest to a solution.
-        best = int(np.nanargmin(history))
+        best = int(np.nanargmin(history)) if np.isfinite(history).any() else 0
         Q_used = np.where([limit == "max" for limit in q_run.at_limit], Q_max, Q_on)
         Q_used = np.where([limit == "min" for limit in q_run.at_limit], Q_min, Q_used)
         k, kind, dS = largest_mismatch(Ybus, q_run.bus_type, P_on, Q_used, V_mag, V_ang)

@@ -25,6 +25,21 @@ SMOOTH_NOSE = 0.25       # at a smooth nose sigma_min is below this part of its 
 
 
 @dataclass
+class Snapshot:
+    """A solution, kept so that a later run can start from it (see engine.starting_point)."""
+    bus_names: list
+    vm_pu: np.ndarray
+    va_deg: np.ndarray
+    bus_types: list
+    q_limit: list
+    converged: bool = True
+
+    @classmethod
+    def of(cls, result):
+        return cls(result.bus_names, result.vm_pu, result.va_deg, list(result.bus_types), list(result.q_limit))
+
+
+@dataclass(eq=False)            # results are told apart by identity: their arrays can't be compared with ==
 class SweepPoint:
     """One solved load scale."""
     scale: float
@@ -36,11 +51,13 @@ class SweepPoint:
     critical: list               # [(bus, weight)], see stability.py
     p_loss_mw: float
     iterations: int
+    snapshot: Snapshot = field(default=None, repr=False)
 
 
-@dataclass
+@dataclass(eq=False)
 class SweepResult:
     case_name: str = ""
+    label: str = ""                          # what was changed for this sweep, e.g. "Line 3 out"
     bus_names: list = field(default_factory=list)
     points: list = field(default_factory=list)
     q_capacity_mvar: float = np.nan          # sum of Qmax behind the reserve
@@ -52,6 +69,11 @@ class SweepResult:
     time_s: float = 0.0
     messages: list = field(default_factory=list)
     last: PowerFlowResult = None             # the result at scale_max
+    first: PowerFlowResult = None            # the result at the first scale
+    start: float = np.nan                    # the settings of the sweep
+    stop: float = np.nan
+    step: float = np.nan
+    scale_generators: bool = True
 
     def array(self, name):
         return np.array([getattr(p, name) for p in self.points], dtype=float)
@@ -86,7 +108,17 @@ class SweepResult:
         return pd.concat([table, pd.DataFrame(v, columns=[f"V {name}" for name in self.bus_names])], axis=1)
 
 
-def run_sweep(tables, settings, start=1.0, stop=3.0, step=0.1, scale_generators=True, progress=None):
+def grid(start, stop, step):
+    """The load scales a sweep tries before it looks for the largest load: start, start + step, ...
+    and stop."""
+    n_steps = int(np.floor((stop - start) / step + 1e-9)) + 1
+    scales = [start + k * step for k in range(n_steps)]
+    if scales[-1] < stop - 1e-9:
+        scales.append(stop)
+    return scales
+
+
+def run_sweep(tables, settings, start=1.0, stop=3.0, step=0.1, scale_generators=True, progress=None, label=""):
     """Solve the case at start, start + step, ... up to stop, or until there is no solution.
 
     The scales are relative to the case as it is; the ones in the settings are not used.
@@ -95,7 +127,7 @@ def run_sweep(tables, settings, start=1.0, stop=3.0, step=0.1, scale_generators=
     progress(done, total) may return False to stop the sweep.
     """
     t_start = perf_counter()
-    sweep = SweepResult()
+    sweep = SweepResult(label=label, start=start, stop=stop, step=step, scale_generators=scale_generators)
     previous = None
 
     def solve(scale):
@@ -115,17 +147,16 @@ def run_sweep(tables, settings, start=1.0, stop=3.0, step=0.1, scale_generators=
     def add(scale, result, stability):
         nonlocal previous
         previous = result
+        if sweep.first is None:
+            sweep.first = result
         sweep.points.append(SweepPoint(
             scale=scale, p_load_mw=result.p_load_mw, vm_pu=result.vm_pu,
             at_limit=[bus for bus, limit in zip(result.bus_names, result.q_limit) if limit],
             q_reserve_mvar=result.q_reserve_mvar, sigma_min=np.nan if stability is None else stability.sigma_min,
             critical=[] if stability is None else stability.critical, p_loss_mw=result.p_loss_mw,
-            iterations=result.iterations))
+            iterations=result.iterations, snapshot=Snapshot.of(result)))
 
-    n_steps = int(np.floor((stop - start) / step + 1e-9)) + 1
-    scales = [start + k * step for k in range(n_steps)]
-    if scales[-1] < stop - 1e-9:
-        scales.append(stop)
+    scales = grid(start, stop, step)
 
     failed = None
     for k, scale in enumerate(scales):

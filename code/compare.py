@@ -113,8 +113,14 @@ def totals(result: PowerFlowResult):
     low, high = int(np.nanargmin(result.vm_pu)), int(np.nanargmax(result.vm_pu))
     off = result.bus_types.count("off")
 
+    settings = result.network.settings
+    manual = settings.manual_vmin_pu is not None
     rows = {
         "Status": (None, "Converged"),
+        # The settings that the numbers below depend on, so that two versions compare fairly
+        "Generator Q limits": (None, "enforced" if settings.enforce_q_limits else "not enforced"),
+        "Voltage limits": (None, f"{settings.manual_vmin_pu:.3f}–{settings.manual_vmax_pu:.3f} pu" if manual
+                           else "from the case"),
         "Load scale": (result.load_scale, f"× {result.load_scale:g}"),
         "Load supplied (MW)": (result.p_load_mw, f"{result.p_load_mw:.1f}"),
         "P losses (MW)": (result.p_loss_mw, f"{result.p_loss_mw:.3f}"),

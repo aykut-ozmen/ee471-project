@@ -194,7 +194,7 @@ As last night, I wrote all of this in full, without skeletons. The policy wants 
 
 ## Recommendations
 
-For you to pick from. The first three are the most useful for a planning problem, I think.
+For you to pick from. The first three are the most useful for a planning problem, I think. **2 and 3 were done on the morning of 18 Dec: see `morning-session-2026-12-18.md`.**
 
 1. **Costs on the Compare page.** An investment cost per version, and the cost of the losses per year from a price and an hours figure. Your notes say the demo needs cost and investment details, and the tool has nothing for them yet. *Small.*
 2. **Largest load for every outage.** Run the load sweep under each N−1 outage. The smallest result is how far the load can grow with the network still safe after any single failure, so it shows directly how much more load an investment makes possible. *Medium. The two parts exist already.*

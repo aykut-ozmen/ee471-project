@@ -80,6 +80,13 @@ class AddElementDialog(QDialog):
                 editor = QLineEdit(number_text(value) if isinstance(value, float) else str(value))
             self.editors[column] = editor
             form.addRow(column, editor)
+        # A new line or transformer starts between two different buses, not from a bus to itself
+        ends = {"Line": ("from_node", "to_node"), "Transformer": ("hv_node", "lv_node")}.get(table)
+        if ends and template is None:
+            first, second = (self.editors.get(column) for column in ends)
+            if (isinstance(first, QComboBox) and isinstance(second, QComboBox) and second.count() > 1
+                    and first.currentText() == second.currentText()):
+                second.setCurrentIndex((first.currentIndex() + 1) % second.count())
         for (owner, column) in VOLTAGE_FOLLOWS_BUS:              # start from the buses shown
             if owner == table and template is None:
                 self._bus_changed(column, self.editors[column].currentText())

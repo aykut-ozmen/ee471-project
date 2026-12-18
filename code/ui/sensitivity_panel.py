@@ -163,16 +163,20 @@ class SensitivityPanel(QWidget):
             return
         a, b = np.unravel_index(np.argmax(np.abs(self.matrix)), self.matrix.shape)
         quantity = VIEWS[self.view_combo.currentIndex()][7]
+        # Relative: every column reaches 100 % at its own strongest effect, so a "strongest" cell says nothing
+        last = ("Relative: each column is scaled to the strongest effect of its bus, so the map shows how far "
+                "each bus's influence reaches, not how strong it is." if self.relative
+                else f"Strongest: {self._describe(a, b)}")
         self.readout.setText(f"Blue: the {'angle' if quantity == 'angle' else 'voltage'} goes up. Red: it goes down. "
-                             f"Hover over a cell to read it.\nStrongest: {self._describe(a, b)}")
+                             f"Hover over a cell to read it.\n{last}")
 
     def _describe(self, a, b):
         view = VIEWS[self.view_combo.currentIndex()]
         injected, quantity = view[6], view[7]
         what = "MVAr" if injected == "Q" else "MW"
         if self.relative:
-            return (f"Q or P at {self.columns[b]}: the effect on {quantity} at {self.rows[a]} is {self.matrix[a, b]:.1f}% "
-                    f"of its strongest effect.")
+            return (f"1 {what} more at {self.columns[b]}: the effect on {quantity} at {self.rows[a]} is "
+                    f"{self.matrix[a, b]:.1f}% of its strongest effect.")
         value = self.matrix[a, b] / view[5]
         amount = f"{value:+.6f} pu" if quantity == "|V|" else f"{value:+.5f}°"
         return f"1 {what} more at {self.columns[b]} changes {quantity} at {self.rows[a]} by {amount}."

@@ -3,3 +3,4 @@ pandas
 scipy
 PySide6
 matplotlib
+openpyxl

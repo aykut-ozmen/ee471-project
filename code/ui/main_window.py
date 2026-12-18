@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
                                QMainWindow, QMessageBox, QPushButton, QScrollArea, QSpinBox, QSplitter,
                                QStackedWidget, QTabBar, QTabWidget, QVBoxLayout, QWidget)
 
-from case_io import add_optional_columns, empty_case, load_case, save_case
+from case_io import EXCEL_SUFFIXES, add_optional_columns, empty_case, load_case, save_case
 from checks import (BUS_COLUMNS, BUS_TYPE_CHOICES, check_case, check_table, missing_parts,
                     name_list)
 from compare import with_injection
@@ -20,6 +20,7 @@ from contingency import outage_case, run_n1
 from engine import (DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Message, Settings, case_voltage_limits, plural,
                     run_power_flow)
 from load_sweep import run_sweep
+from outage_limits import run_outage_limits
 from report import save_report
 from ui.action_panel import ActionPanel
 from ui.add_dialog import ELEMENT_WORDS, AddElementDialog
@@ -35,6 +36,10 @@ from ui.theme import BADGE_STYLE, C, DARK, LIGHT, apply_theme
 from ui.worker import Worker
 
 INPUT_TABLES = ["Node", "ExternalGrid", "Generator", "Load", "Shunt", "Line", "Transformer"]
+JSON_FILTER = "JSON case files (*.json)"
+EXCEL_FILTER = "Excel workbooks (*.xlsx)"
+CASE_SUFFIXES = (".json", *EXCEL_SUFFIXES)      # files that can be opened
+SAVE_SUFFIXES = (".json", ".xlsx")              # and saved
 
 # Columns that cannot be edited: ids; bus names (other tables refer to them);
 # Node's bus_type and node_type (the solver works the bus types out from the elements;
@@ -116,6 +121,7 @@ class NewCaseDialog(QDialog):
         self.setWindowTitle("New case")
         self.name_edit = QLineEdit("New case")
         self.base_mva = QDoubleSpinBox()
+        self.base_mva.setButtonSymbols(QDoubleSpinBox.ButtonSymbols.NoButtons)   # as the other number fields
         self.base_mva.setRange(0.001, 1e6)
         self.base_mva.setValue(100)
         self.f_hz = QComboBox()
@@ -251,7 +257,7 @@ class MainWindow(QMainWindow):
             self.case_tabs.setTabToolTip(self.case_tabs.count() - 1, TABLE_TOOLTIPS.get(name, ""))
 
         placeholder = QLabel("Open a case with File → Open case (Ctrl+O),\n"
-                             "or drop a JSON case file on this window.")
+                             "or drop a case file (JSON or Excel) on this window.")
         placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         placeholder.setObjectName("muted")
 
@@ -304,6 +310,8 @@ class MainWindow(QMainWindow):
         self.pages.addTab(self.n1_panel, "N−1 sweep")
         self.sweep_panel = SweepPanel()
         self.sweep_panel.run_requested.connect(self.run_sweep)
+        self.sweep_panel.outages_requested.connect(self.run_outage_limits)
+        self.sweep_panel.outage_sweep_requested.connect(self.sweep_outage)
         self.sweep_panel.stop_requested.connect(self._stop_job)
         self.sweep_panel.csv_requested.connect(self.save_csv_dialog)
         self.pages.addTab(self.sweep_panel, "Load sweep")
@@ -497,7 +505,7 @@ class MainWindow(QMainWindow):
     def _build_status_bar(self):
         self.status_badge = QLabel()
         self.status_detail = QLabel()
-        self.alarm_badge = QLabel()               # shown only when there are voltage violations
+        self.alarm_badge = QLabel()               # shown only when there are voltage violations or overloads
         self.alarm_badge.setStyleSheet(badge_style("VIOLATIONS"))
         self.alarm_badge.hide()
         self.stale_badge = QLabel("OUT OF DATE")   # shown when the case changed after the last run
@@ -541,7 +549,8 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ case
     def open_case_dialog(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open case", self._start_folder(), "JSON case files (*.json);;All files (*)")
+            self, "Open case", self._start_folder(),
+            "Case files (*.json *.xlsx *.xlsm);;JSON case files (*.json);;Excel workbooks (*.xlsx *.xlsm);;All files (*)")
         if path:
             self.open_case(path)
 
@@ -582,6 +591,7 @@ class MainWindow(QMainWindow):
         self._update_title()
         self.show_result(None)   # results of the previous case no longer apply
         self.n1_panel.set_counts(tables)
+        self.sweep_panel.set_counts(tables)
         if keep_versions:                        # the studies stay, also as a reference for the next ones
             self.n1_panel.mark_stale()
             self.sweep_panel.mark_stale()
@@ -608,23 +618,37 @@ class MainWindow(QMainWindow):
                                   f"then the elements connected to them.")
 
     def save_case_dialog(self):
-        """Save the case to a new JSON file. Returns True if it was saved."""
+        """Save the case to a new file, JSON or Excel. Returns True if it was saved."""
         if self.tables is None:
             return False
+        self._commit_edits()
         name = self.case_path.stem if self.case_path else str(self.tables["Network"]["name"][0])
         if self.modified and not name.endswith("_edited") and self.case_path:
             name += "_edited"        # so that the original case is not overwritten by accident
-        path, _ = QFileDialog.getSaveFileName(self, "Save case as", str(Path(self._start_folder()) / f"{name}.json"),
-                                              "JSON case files (*.json)")
-        return bool(path) and self.save_case(path)
+        filters = [JSON_FILTER, EXCEL_FILTER]
+        if self.case_path is not None and self.case_path.suffix.lower() in EXCEL_SUFFIXES:
+            filters.reverse()        # an Excel case is saved as Excel again, unless another kind is chosen
+        suffix = ".json" if filters[0] == JSON_FILTER else ".xlsx"
+        path, chosen = QFileDialog.getSaveFileName(self, "Save case as",
+                                                   str(Path(self._start_folder()) / f"{name}{suffix}"),
+                                                   ";;".join(filters), filters[0])
+        if not path:
+            return False
+        if Path(path).suffix.lower() not in SAVE_SUFFIXES:
+            path += ".xlsx" if chosen == EXCEL_FILTER else ".json"
+        return self.save_case(path)
 
     def save_case(self, path):
         path = Path(path)
-        if path.suffix.lower() != ".json":
+        if path.suffix.lower() not in SAVE_SUFFIXES:
             path = path.with_name(path.name + ".json")
         had_results = any(name.startswith("Result_") for name in self.tables)
         try:
             save_case(self.tables, path, keep_results=not self.modified)
+        except PermissionError:
+            self._report_error("Could not save case", f"Could not write {path.name}. If it is open in Excel, "
+                                                      f"close it there and save again.")
+            return False
         except Exception as error:
             self._report_error("Could not save case", f"Could not write {path.name}: {error}")
             return False
@@ -664,6 +688,8 @@ class MainWindow(QMainWindow):
 
     def _may_discard_changes(self):
         """Ask about unsaved changes. True if the open case may be closed."""
+        if self.tables is not None:
+            self._commit_edits()
         if not self.modified:
             return True
         buttons = QMessageBox.StandardButton
@@ -760,7 +786,13 @@ class MainWindow(QMainWindow):
 
     def _copy_of_case(self):
         """A copy of the open case for a worker, so that the tables can be edited while it runs."""
+        self._commit_edits()
         return {name: df.copy() for name, df in self.tables.items()}
+
+    def _commit_edits(self):
+        """Takes over a value that is still being typed in a cell of the case tables."""
+        for view in self.input_views.values():
+            view.commit_open_editor()
 
     def _start_job(self, function, on_result, detail, on_progress=None, on_end=None, is_run=False):
         """Run function(progress) in the background, one job at a time. on_result gets what it returns.
@@ -843,15 +875,11 @@ class MainWindow(QMainWindow):
 
     def run_sweep(self, start, stop, step, scale_generators, enforce_q_limits):
         """Raise the load step by step, in the background."""
-        settings = self._read_settings()
+        settings = self._sweep_settings(start, stop, enforce_q_limits)
         if settings is None:
             return
-        if stop <= start:
-            self.messages.add("error", f"The load sweep must end above the scale it starts from ({start:g}).")
-            return
-        settings = replace(settings, enforce_q_limits=enforce_q_limits)      # the page has its own box for this
         tables = self._copy_of_case()
-        self.sweep_panel.start_progress()
+        self.sweep_panel.start_progress("sweep")
         self._start_job(lambda progress: run_sweep(tables, settings, start, stop, step, scale_generators, progress),
                         self._on_sweep_result, "load sweep", self.sweep_panel.show_progress, self.sweep_panel.end_progress)
 
@@ -860,6 +888,63 @@ class MainWindow(QMainWindow):
         self.sweep_panel.show_result(result)
         if self.edited_during_run:
             self.sweep_panel.mark_stale()
+
+    def _sweep_settings(self, start, stop, enforce_q_limits):
+        """The solver settings for a study on the Load sweep page, or None if they are wrong."""
+        settings = self._read_settings()
+        if settings is None:
+            return None
+        if stop <= start:
+            self.messages.add("error", f"The load sweep must end above the scale it starts from ({start:g}).")
+            return None
+        return replace(settings, enforce_q_limits=enforce_q_limits)      # the page has its own box for this
+
+    def run_outage_limits(self, start, stop, step, scale_generators, enforce_q_limits, kinds):
+        """The load sweep, and then the largest load with each element out in turn, in the background."""
+        settings = self._sweep_settings(start, stop, enforce_q_limits)
+        if settings is None or not kinds:
+            return
+        tables = self._copy_of_case()
+        self.sweep_panel.start_progress("outages")
+        self._start_job(lambda progress: run_outage_limits(tables, settings, start, stop, step, scale_generators,
+                                                           kinds, progress),
+                        self._on_outage_limits, "largest load under each outage", self.sweep_panel.show_progress,
+                        self.sweep_panel.end_progress)
+
+    def _on_outage_limits(self, study):
+        self.messages.add_messages(study.messages)
+        if study.base is not None and study.base.points:
+            self.sweep_panel.show_result(study.base)
+        self.sweep_panel.show_outages(study)
+        if self.edited_during_run:
+            self.sweep_panel.mark_stale()
+
+    def sweep_outage(self, table, row):
+        """The full load sweep of one outage, shown with the sweep without outages as the reference."""
+        study = self.sweep_panel.outages
+        if study is None or self.worker is not None:
+            return
+        if self.sweep_panel.outages_stale:
+            self.messages.add("error", "The case was edited after the outages were studied. Find the largest load "
+                                       "under each outage again first.")
+            return
+        base = study.base
+        label = self.sweep_panel.outage_label(table, row)
+        # An outage without a solution at the starting load is swept from no load, up to where it ends
+        start = base.start if self.sweep_panel.outage_value(table, row, "scale_max") >= base.start else 0.0
+        settings = replace(base.first.network.settings, load_scale=1.0, gen_scale=1.0)
+        tables = outage_case(self._copy_of_case(), table, row)
+
+        def show(result):
+            if result.points:
+                self.sweep_panel.reference = base
+            self._on_sweep_result(result)
+            if result.points:
+                self.sweep_panel.tabs.setCurrentIndex(0)
+        self.sweep_panel.start_progress()
+        self._start_job(lambda progress: run_sweep(tables, settings, start, base.stop, base.step,
+                                                   base.scale_generators, progress, label=label),
+                        show, f"load sweep, {label}", self.sweep_panel.show_progress, self.sweep_panel.end_progress)
 
     def compare_outage(self, table, row):
         """Show one outage of the N-1 sweep next to the base case, on the Compare page."""
@@ -984,8 +1069,11 @@ class MainWindow(QMainWindow):
         buses = buses[["bus", "type", "vm_pu", "va_degree", "status", "p_gen_mw", "q_gen_mvar",
                        "vmin_pu", "vmax_pu"]]          # the status next to the voltage
         over, under = result.count_violations()
-        if over or under:
-            self.alarm_badge.setText(f"⚠ {over + under} VOLTAGE VIOLATION{'S' if over + under > 1 else ''}")
+        overloads = result.count_overloads() if result.branch_flows is not None else 0
+        alarms = ([f"{over + under} VOLTAGE VIOLATION{'S' if over + under > 1 else ''}"] if over or under else []) \
+            + ([f"{overloads} OVERLOAD{'S' if overloads > 1 else ''}"] if overloads else [])
+        if alarms:
+            self.alarm_badge.setText("⚠ " + " · ".join(alarms))
             self.alarm_badge.show()
 
         self.bus_results = buses
@@ -1024,6 +1112,7 @@ class MainWindow(QMainWindow):
             self.stale_badge.show()
         self.n1_panel.mark_stale()
         self.n1_panel.set_counts(self.tables)
+        self.sweep_panel.set_counts(self.tables)
         self.sweep_panel.mark_stale()
 
     def _base_kv(self):
@@ -1161,7 +1250,7 @@ class MainWindow(QMainWindow):
         if self.result is not None:
             self._fill_summary()
         for panel in (self.plots, self.actions, self.sensitivity, self.compare_panel.plot, self.sweep_panel.pv_plot,
-                      self.sweep_panel.collapse_plot):
+                      self.sweep_panel.collapse_plot, self.sweep_panel.outage_plot):
             panel.redraw()
             panel.toolbar.update_icons()
 
@@ -1177,7 +1266,7 @@ class MainWindow(QMainWindow):
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls()
-        if urls and urls[0].toLocalFile().lower().endswith(".json") and self.worker is None:
+        if urls and urls[0].toLocalFile().lower().endswith(CASE_SUFFIXES) and self.worker is None:
             event.acceptProposedAction()
 
     def dropEvent(self, event):

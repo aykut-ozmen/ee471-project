@@ -42,7 +42,8 @@ def table_html(df, columns, marked):
         for c in columns:
             value = df[c].iat[k]
             if pd.api.types.is_numeric_dtype(df[c]):
-                text = "" if pd.isna(value) else f"{value:.{DECIMALS.get(c, 2)}f}"
+                digits = DECIMALS.get(c, 2)
+                text = "" if pd.isna(value) else f"{round(value, digits) + 0.0:.{digits}f}"   # + 0.0: no "-0.00"
                 kind = ""
             else:
                 text, kind = html.escape(str(value)), "text"

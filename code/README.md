@@ -2,7 +2,7 @@
 
 EE471 Power System Analysis I, 2026–2027 Fall term project.
 
-This program solves the AC power flow of a power system case with the Newton–Raphson method in polar form, and has a graphical user interface. Cases are read from the course's JSON input format.
+This program solves the AC power flow of a power system case with the Newton–Raphson method in polar form, and has a graphical user interface. Cases are read from the course's input files, JSON or Excel.
 
 For every case it reports:
 - the voltage magnitude at each bus (pu)
@@ -24,7 +24,7 @@ If Windows shows "Windows protected your PC", choose **More info → Run anyway*
 ### From the source code
 Requirements:
 - Python 3.11 or higher
-- the packages in `requirements.txt`: `numpy`, `scipy`, `pandas`, `PySide6`, `matplotlib`
+- the packages in `requirements.txt`: `numpy`, `scipy`, `pandas`, `PySide6`, `matplotlib`, `openpyxl` (for Excel files)
 
 From the `code` folder:
 ```
@@ -33,19 +33,20 @@ python -m venv .venv
 pip install -r requirements.txt
 python main.py
 ```
-`python main.py ../cases/json/ieee14.json` opens a case straight away.
+`python main.py ../cases/json/ieee14.json` opens a case straight away (an `.xlsx` file works too).
 
 ## Using the program
 1. **Open or create a case**
-   - **File → Open case** (Ctrl+O) opens a case file, for example `cases/json/ieee14.json`. A JSON file can also be dropped on the window.
+   - **File → Open case** (Ctrl+O) opens a case file, JSON (`cases/json/ieee14.json`) or Excel (`cases/excel/ieee14.xlsx`). A case file can also be dropped on the window. In an Excel workbook every table is a sheet with the same name and columns as in the JSON file, like the course's workbooks; rows and columns that only look used are ignored.
    - **File → New case** (Ctrl+N) starts an empty case. Add the buses first, then the elements.
-   - **File → Save case as** (Ctrl+S) saves the case as JSON in the course's format. The reference results (`Result_...` tables) are left out of an edited case, because they belong to the original one.
+   - **File → Save case as** (Ctrl+S) saves the case in the course's format, as JSON or as an Excel workbook (one sheet per table). A case opened from Excel is offered as Excel again. The reference results (`Result_...` tables) are left out of an edited case, because they belong to the original one.
 2. **Case data** shows the input tables, one tab per table (Node, ExternalGrid, Generator, Load, Shunt, Line, Transformer). Click a column header to sort. Ctrl+C copies the selected cells, ready to paste into Excel.
    - **Editing:** double-click a cell (or start typing) to change it. Bus references (`node`, `from_node`, `hv_node`, ...) are picked from a list of the existing buses. Grey columns can't be edited.
    - **In service:** tick or untick the checkbox of any element. Taking a bus out of service also disconnects everything attached to it, but the attached elements keep their own checkboxes, so they come back with the bus.
    - **Add** opens a dialog with the columns of the table. The values start from the selected row, or from typical defaults.
    - **Delete** (or the Delete key) removes the selected elements after asking. Deleting a bus also deletes everything attached to it, and the question lists it all.
    - **Bus type:** the tables list physical elements, and the type of each bus follows from them. `bus_type_override` in the Node table sets the type of a bus to slack, pv or pq instead.
+   - A value still being typed in a cell counts when the case is run or saved (F5 doesn't need Enter first).
    - Every change is checked and logged in Messages, the window title gets a `*`, and an orange **OUT OF DATE** badge shows that the results no longer match the case until you run it again.
 3. **Newton-Raphson Solver:**
    - **Tolerance (pu)** is the convergence limit for the largest power mismatch. The default is 1e-6 pu. **Max iterations** is the iteration limit.
@@ -58,7 +59,7 @@ python main.py
    - **Buses:** the type used, |V|, angle, generator P and Q, and voltage limits of every bus. A bus outside its limits has its |V| and status (Overvoltage or Undervoltage) in red. *Show violations only* hides the other buses.
    - **Branches:** P and Q at both ends, losses, currents and loading of every line and transformer. Loadings above 100% are red. *Show overloads only* hides the others.
    - **Profiles:** |V| (with the limits) and angle plotted against the buses. Hover over a bus to read its values. The toolbar zooms, pans and saves the plot as PNG, PDF or SVG. Zooming in labels more buses, down to every one.
-   - **Where to act:** choose a goal (raise or lower a voltage, relieve a branch, reduce the losses, find the weakest buses), and see at which buses 1 MVAr or 1 MW more helps most. *Find exact amount* works out how much it takes to reach the limit, and *Test it* shows the result on the Compare page. The open case doesn't change.
+   - **Where to act:** choose a goal (raise or lower a voltage, relieve a branch, reduce the losses, find the weakest buses), and see at which buses 1 MVAr or 1 MW more helps most. *Find exact amount* works out how much it takes to reach the limit, and *Test it* shows the result on the Compare page. The open case doesn't change. Buses whose voltage a generator or external grid holds are not in the list, because an injection doesn't move it; if one of them is outside its limits, the text says to change its set-point instead.
    - **Sensitivity:** a heatmap of how |V| or the angle of each bus changes when another bus injects 1 MVAr or 1 MW more. Blue means it goes up, red means it goes down, in every case. Hover over a cell to read it. *Group buses that move together* reorders the buses so that areas show up as blocks along the diagonal. *Relative* shows how far the influence of a bus reaches, whatever its strength. *Copy as table* copies the matrix for Excel.
    - **Convergence:** the largest mismatch at each iteration
 5. **N−1 sweep** takes every line, transformer or generator out in turn and solves the case again with the same settings.
@@ -69,12 +70,13 @@ python main.py
    - **PV curves:** |V| of the ticked buses against the load. The critical buses are ticked to begin with. Dotted lines show where generators reach a Q limit.
    - **Closeness to collapse:** the reactive power reserve, σmin, and where the collapse would be expected at each load (see Modelling).
    - *Keep as reference* keeps the curves as dashed lines, to see what a change of the case does. *Save CSV* saves every point with |V| of every bus.
+   - **Under each outage:** the same sweep, once without any outage and then with each line or transformer (or generator) out of service in turn. The smallest of the largest loads is the **N−1 load limit**: up to there, the network has a solution after any one of these outages. The bars show the worst outages, starting at the first load scale, so their length is the margin. Red: no solution even at the first scale, so load would have to be cut. Orange: less than 5% margin (WECC asks for a solution at 105% of the peak load after a single outage, TPL-001-WECC-CRT-4 WR3.3). An outage that cuts off buses with load is marked *Load cut off* and left out of the limit and the bars, because no load level avoids it. The table lists every outage with its largest load, the change from no outage, the lowest |V| there, the generators that reach a Q limit just past it, and the buses cut off. *Sweep this outage* (or a double-click) runs the full sweep with that element out and shows its PV curves, with the ones without any outage dashed. On the development PC it takes about 3 s for IEEE 30, 30 s for IEEE 118 and 2 minutes for IEEE 300 (without Q limits).
 7. **Compare** puts results side by side.
    - *Keep the latest run as…* stores a run under a name, together with its case. Change the case, run it again, and compare.
-   - **Totals** shows the main numbers of every version. The other tabs compare version A with version B: the voltage profile, the buses, and the lines and transformers.
+   - **Totals** shows the main numbers of every version, with the settings they depend on (Q limits, voltage limits, load scale), so that versions run differently aren't compared by mistake. The other tabs compare version A with version B: the voltage profile, the buses, and the lines and transformers.
    - *Go back to version B* makes the case of that version the open case again.
 8. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF.
-9. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations.
+9. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. A red alarm next to it shows the number of voltage violations and overloaded branches.
 10. **View → Dark mode** (Ctrl+D) switches the colours, and is remembered. Saved plots and reports always have a white background.
 11. The **Messages** panel lists every info, warning and error message, newest at the bottom. Right-click a message to copy it or to clear the list. Errors also open a message window.
 
@@ -82,7 +84,7 @@ python main.py
 
 | File | Contents |
 |---|---|
-| `case_io.py` | `load_case`, `save_case`, `empty_case`: reading and writing JSON cases, one pandas DataFrame per table. Also the list of columns and their default values |
+| `case_io.py` | `load_case`, `save_case`, `empty_case`: reading and writing cases as JSON files or Excel workbooks, one pandas DataFrame per table. Also the list of columns and their default values |
 | `checks.py` | `check_case`, `check_table`: errors and warnings about the input data, before a run and while editing |
 | `topology.py` | `find_islands`: groups of connected buses. `assign_bus_types`: slack, PV or PQ for every bus in this run |
 | `network.py` | `branch_admittances`: the four admittances of every line and transformer. `build_ybus`: bus admittance matrix (sparse). `bus_data`: specified P and Q, starting voltages. `start_angles`: starting angles. `q_limits`: generator Q limits per bus |
@@ -92,7 +94,8 @@ python main.py
 | `engine.py` | `run_power_flow(tables, settings)`: the one call between the calculation modules and the user interface. Returns a `PowerFlowResult` with the results, stage timings, limit checks and messages |
 | `contingency.py` | `run_n1`: the N−1 sweep. `solve_without_branch`: one branch out of Ybus, starting from the solved case |
 | `load_sweep.py` | `run_sweep`: the load sweep. `collapse_outlook`: where the collapse would be expected |
-| `stability.py` | `voltage_stability`: smallest singular value of the Jacobian, and the critical buses. `determinant_sign`: which part of the PV curve a solution is on |
+| `outage_limits.py` | `run_outage_limits`: the largest load under each outage, and the N−1 load limit |
+| `stability.py` | `voltage_stability`: smallest singular value of the Jacobian, and the critical buses. `determinant_sign`, `lower_branch`: which part of the PV curve a solution is on |
 | `compare.py` | `compare_buses`, `compare_branches`, `totals_table`: two or more results side by side. `with_injection`, `amount_to_reach`: testing a capacitor or an injection at a bus |
 | `report.py` | `save_report`: the HTML report |
 | `main.py` | Starts the program |
@@ -166,6 +169,12 @@ Several slack buses in one island are allowed, with a warning. Each one holds it
 
 **Load sweep:** P and Q of every load, and P of every generator, are multiplied by the load scale. Each run starts from the solution before it. After the first failure, the interval between the last solution and the failure is halved until it is below 0.001. A solution counts only if it is on the upper part of the PV curve and the Q limits settled. The lower part of the curve is not traced.
 
+**Largest load under each outage:** for every outage the largest load is found as in the load sweep, but each solve is kept cheap:
+- Most outages lower the largest load only a little. So each outage is first solved at the highest step that the sweep without outages reached, starting from that sweep's solution there. If it solves, the steps below it are skipped; if not, the steps are taken from the start as usual.
+- When the outage leaves every bus connected, Newton–Raphson runs directly on Ybus without the branch's four stamps (as in the N−1 sweep). The injections and Q limits at any load scale follow from two solved runs of the case, because they change linearly with the scale. Outages that split the network or take a generator out are solved with the whole case.
+- Only the sign of det J is checked (upper part of the PV curve), not σmin. A failed step is not tried again from a flat start: on the course's cases that never found a solution.
+- An outage without a solution at the first scale is swept up from no load, to find how far the load would have to come down.
+
 **Closeness to collapse:**
 - *Reactive power reserve:* the sum of Qmax − Q over the generators that hold a voltage. The slack is left out, because it is never limited.
 - *σmin:* the smallest singular value of the Jacobian. It is zero at the nose of the PV curve. The largest voltage entries of its right singular vector show the critical buses. It is found with the LU factors of J (the largest eigenvalue of J⁻¹J⁻ᵀ), so it stays fast for large networks.
@@ -199,6 +208,8 @@ The following were checked against other programs (pandapower 3.5.6 unless it sa
 - the load sweep of a two-bus system against the exact Pmax for three power factors: within 0.001.
 - the N−1 sweep on all five cases, 874 outages of lines, transformers and generators: both programs agree on which have a solution, with lowest voltages within 1e-6 pu and loadings within 1e-4 %.
 - 300 random combinations of line and transformer outages on IEEE 30 and 118, many of them with de-energised buses: both programs converge on the same cases, with voltages within 2e-7 pu.
+- the largest load under each outage against a full load sweep of each outage case (this program): 665 outages of IEEE 14, 30, 57, 118 and 300, with and without Q limits. 664 are identical; one (IEEE 57, Line 11, without Q limits) is 0.0008 lower, below the 0.001 resolution.
+- the Excel workbooks in `cases/excel` give the same tables as the JSON files, and the same results. A case saved as a workbook opens again unchanged.
 
 With the sparse Ybus and Jacobian, IEEE 300 takes about 20 ms in total on the development machine (`python engine.py`), input checks and branch flows included. The solve itself is about 5 ms. The dense matrices and element-by-element Jacobian of the first-review version took about 160 ms.
 

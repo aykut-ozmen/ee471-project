@@ -21,6 +21,7 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 - **NovaSIM** (17 Dec): later on, bring over the NovaSIM capabilities used in the lab experiments. The list is in §2.8.
 - **Night session** (18 Dec, from 01:05): again, Claude writes the code in full. N−1 sweep, what-if comparison, load scale, load sweep with PV curves and closeness to collapse, goal-based sensitivities, two reviews, dark mode. Log: `docs/night-session-2026-12-18.md`, with recommendations for what could come next.
 - **Closeness to collapse** (18 Dec): starts with the reactive power reserve and switches to σmin, as concluded in the Experiment 3 report.
+- **Morning session** (18 Dec, from 07:30): Excel cases, and the largest load under each outage with the N−1 load limit (recommendations 2 and 3 of the night log). Claude wrote the code in full again. Log: `claude/morning-session-2026-12-18.md` (also in the repo under `docs/`).
 - **Name** (14 Dec): the program is **PowerFlow IQ** and the final executable `release/PowerFlowIQ.exe`. The first-review build stays as `release/PowerFlowFirstReview.exe`.
 
 ## 1. Themes that came up most
@@ -111,8 +112,8 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 
 | # | Requirement | From | Status |
 |---|---|---|---|
-| D1 | Open JSON and Excel files (Excel isn't required) | P4 | JSON only |
-| D2 | Build a case in the GUI and export it as JSON or Excel | P3 | **Done** (17 Dec) as JSON: *New case* and *Save case as*. No Excel |
+| D1 | Open JSON and Excel files (Excel isn't required) | P4 | **Done** (18 Dec): `.json` and `.xlsx` (one sheet per table, as the course's workbooks), needs `openpyxl` |
+| D2 | Build a case in the GUI and export it as JSON or Excel | P3 | **Done**: *New case* and *Save case as*, JSON (17 Dec) or Excel (18 Dec) |
 | D3 | Save a report | P4 | **Done** (17 Dec): *Save report* writes one HTML file |
 
 ### 2.7 Extra analyses
@@ -188,7 +189,7 @@ A PV bus that goes beyond Qmax or Qmin becomes PQ, with Q fixed at that limit. I
 Values are edited directly in the table cells, and in-service is a checkbox column (shown next to the name). Numbers are checked, bus references are picked from a list of the existing buses, and ids, bus names and Node's `bus_type` / `node_type` are read-only. Adding a new element will use a small dialog, so the required fields and bus references can be checked before the row is created.
 
 ### 4.8 Excel
-It's optional. Do JSON export first and add Excel later through pandas.
+It's optional. Do JSON export first and add Excel later through pandas. **Done 18 Dec** (pandas with openpyxl), both opening and saving.
 
 ### 4.9 Measure before switching to sparse
 Time the Ybus build, the Jacobian build and the linear solve separately on IEEE300 ("Try and see", P1). With the explicit textbook loops, building the Jacobian may cost more than solving it. A sparse, vectorised Jacobian still uses the same J1–J4 maths.
@@ -213,6 +214,8 @@ Time the Ybus build, the Jacobian build and the linear solve separately on IEEE3
 **Progress on 17 Dec (night session):** everything planned for 14–21 Dec on both tracks is in, plus the sensitivity matrix. Left for 18–24 Dec: going through tonight's code, the other extras (N−1 sweep, load scaling, what-if view, injection window), the AI Usage Statement and the `.exe`.
 
 **Progress on 18 Dec (night session):** the extras planned for 22–24 Dec are in: N−1 sweep, load scaling and load sweep, what-if comparison. Also goal-based sensitivities and dark mode. Left: going through the code of both nights, a build of the `.exe` on Windows, the AI Usage Statement, and the recommendations in the log, if any.
+**Progress on 18 Dec (morning):** Excel cases (D1, D2) and the largest load under each outage (N−1 load limit) are in. Open recommendations: costs on the Compare page (the demo's investment questions), reserve near the weak area, zones (X1).
+**Review on 18 Dec (09:10, on the user's PC):** every function was used in the window; 6 bugs and 5 confusing points found and fixed (the worst: F5 right after a cell edit ran the old value; outages that cut off load counted as secure). Log: `claude/review-2026-12-18.md` (also in the repo under `docs/`), with what was left for the user to decide.
 
 ### Ideas that aren't in the notes (Claude's, for the final demo; all done on 18 Dec)
 - What-if comparison: solve, change something, solve again, and see the two results side by side.

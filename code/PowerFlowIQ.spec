@@ -9,7 +9,7 @@ EXCLUDES = ["tkinter", "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", 
             "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",
             "scipy.stats", "scipy.optimize", "scipy.signal", "scipy.interpolate", "scipy.integrate", "scipy.ndimage",
             "scipy.io", "scipy.odr", "pandas.tests", "matplotlib.tests",
-            "IPython", "pytest", "pyarrow", "lxml", "openpyxl", "sqlalchemy"]
+            "IPython", "pytest", "pyarrow", "lxml", "sqlalchemy"]   # openpyxl is needed for Excel cases
 
 # matplotlib loads these only when a plot is saved as PDF or SVG, so PyInstaller doesn't find them
 HIDDEN = ["matplotlib.backends.backend_pdf", "matplotlib.backends.backend_svg"]

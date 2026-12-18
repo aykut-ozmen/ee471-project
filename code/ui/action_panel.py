@@ -6,6 +6,7 @@ from matplotlib.figure import Figure
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from checks import name_list
 from compare import amount_to_reach
 from engine import MAX_LOADING_PERCENT
 from sensitivity import effect_on_loading, effect_on_losses, effect_on_voltage, sensitivities_of
@@ -237,7 +238,22 @@ class ActionPanel(QWidget):
             text += (f" To reach the limit, it takes about {amount:+.1f} {unit} there by a straight line. The effect "
                      f"changes along the way, so find the exact amount if this is a lot.")
         self.amount_spin.setValue(amount)
+        if goal in (RAISE, LOWER):
+            text += self._held_note(goal)
         self.advice.setText(text + " Blue bars: more injection helps. Red: it makes it worse." if goal != WEAK else text)
+
+    def _held_note(self, goal):
+        """The buses outside the limit that are not in the list: their voltage is held by a generator
+        or an external grid, so an injection doesn't move it."""
+        r, status = self.result, "under" if goal == RAISE else "over"
+        held = [r.bus_names[k] for k, kind in enumerate(r.bus_types)
+                if kind in ("pv", "slack") and r.voltage_status[k] == status]
+        if not held:
+            return ""
+        side = "below" if goal == RAISE else "above"
+        return (f" {name_list(held)} {'is' if len(held) == 1 else 'are'} {side} the limit too, but not in the list: "
+                f"a generator or external grid holds {'its' if len(held) == 1 else 'their'} voltage, so change "
+                f"the set-point (vm_pu) there instead.")
 
     def find_amount(self, tables, settings):
         """Replace the straight-line estimate by the amount that really reaches the limit."""

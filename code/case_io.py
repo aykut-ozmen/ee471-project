@@ -41,14 +41,39 @@ OPTIONAL_FIELDS = {
 }
 
 
+EXCEL_SUFFIXES = (".xlsx", ".xlsm")
+NEED_OPENPYXL = "Excel files need the openpyxl package. Install it with: pip install openpyxl"
+
+
 def load_case(path):
-    """Read a case JSON file and return {table name: DataFrame}."""
+    """Read a case file, JSON or Excel, and return {table name: DataFrame}.
+
+    In an Excel workbook every table is a sheet with the same name and the same columns as in
+    the JSON file, like the course's workbooks in cases/excel.
+    """
+    path = Path(path)
+    if path.suffix.lower() in EXCEL_SUFFIXES:
+        return load_excel(path)
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
 
     tables = {}
     for name, columns in data.items():
         tables[name] = pd.DataFrame(columns)
+    return tables
+
+
+def load_excel(path):
+    """Read a case workbook: one sheet per table. Empty cells become NaN, as null does in JSON."""
+    try:
+        sheets = pd.read_excel(path, sheet_name=None, engine="openpyxl")
+    except ImportError as error:
+        raise ImportError(NEED_OPENPYXL) from error
+    tables = {}
+    for name, df in sheets.items():
+        # A workbook edited in Excel can have rows and columns that only look used
+        keep = [not (str(c).startswith("Unnamed:") and df[c].isna().all()) for c in df.columns]
+        tables[str(name).strip()] = df.loc[:, keep].dropna(how="all").reset_index(drop=True)
     return tables
 
 
@@ -101,28 +126,49 @@ def empty_case(name, base_mva, f_hz):
     return tables
 
 
-def save_case(tables, path, keep_results=False):
-    """Write a case to a JSON file in the same format as the course's cases.
-
-    The reference results (Result_... tables) are left out unless keep_results is True: they
-    belong to the original case, not to an edited one.
-    """
-    data = {}
+def tables_to_save(tables, keep_results):
+    """The tables as they are saved: without the optional columns that were never used, and
+    without the reference results (Result_... tables) unless keep_results is True, because those
+    belong to the original case, not to an edited one."""
+    saved = {}
     for name, df in tables.items():
         if name.startswith("Result_") and not keep_results:
             continue
+        unused = [column for column, value in OPTIONAL_FIELDS.get(name, {}).items()
+                  if column in df.columns and (df[column] == value).all()]
+        saved[name] = df.drop(columns=unused)       # never used: keep to the course's format
+    return saved
+
+
+def save_case(tables, path, keep_results=False):
+    """Write a case in the same format as the course's cases: JSON, or an Excel workbook if the
+    file name ends in .xlsx."""
+    path = Path(path)
+    if path.suffix.lower() == ".xlsx":
+        save_excel(tables_to_save(tables, keep_results), path)
+        return
+    data = {}
+    for name, df in tables_to_save(tables, keep_results).items():
         columns = {}
         for column in df.columns:
             values = df[column].tolist()          # plain Python numbers, which json can write
-            if column in OPTIONAL_FIELDS.get(name, {}):
-                if all(v == OPTIONAL_FIELDS[name][column] for v in values):
-                    continue                      # never used: keep to the course's format
             # JSON has no NaN, so an empty cell is written as null
             columns[column] = [None if isinstance(v, float) and math.isnan(v) else v for v in values]
         data[name] = columns
     text = json.dumps(data, indent=2, allow_nan=False, ensure_ascii=False)
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
+
+
+def save_excel(tables, path):
+    """One sheet per table, like the course's workbooks. NaN becomes an empty cell."""
+    try:
+        import openpyxl  # noqa: F401  (pandas needs it; checked first so no empty file is left)
+    except ImportError as error:
+        raise ImportError(NEED_OPENPYXL) from error
+    with pd.ExcelWriter(path, engine="openpyxl") as writer:
+        for name, df in tables.items():
+            df.to_excel(writer, sheet_name=name, index=False)
 
 
 if __name__ == "__main__":
@@ -149,3 +195,32 @@ if __name__ == "__main__":
             again = load_case(copy_path)
         same = list(again) == list(tables) and all(again[name].equals(tables[name]) for name in tables)
         print(f"{case}: saved and opened again, identical: {same}")
+
+    # The course's workbooks must give the same case as its JSON files, and so must a saved workbook.
+    def same_values(a, b):
+        if list(a) != list(b):
+            return False
+        for name in a:
+            x, y = a[name], b[name]
+            if list(x.columns) != list(y.columns) or len(x) != len(y):
+                return False
+            for column in x.columns:
+                u, v = x[column], y[column]
+                numbers = [pd.api.types.is_numeric_dtype(w) and not pd.api.types.is_bool_dtype(w) for w in (u, v)]
+                if all(numbers):
+                    if (u.isna() != v.isna()).any() or (u - v).abs().max() > 1e-12 * max(1.0, u.abs().max()):
+                        return False
+                elif not ((u == v) | (u.isna() & v.isna())).all():
+                    return False
+        return True
+
+    excel_folder = case_path.parent.parent / "excel"
+    for case in ["ieee14", "ieee30", "ieee57", "ieee118", "ieee300"]:
+        from_json = load_case(case_path.parent / f"{case}.json")
+        from_excel = load_case(excel_folder / f"{case}.xlsx")
+        with tempfile.TemporaryDirectory() as folder:
+            copy_path = Path(folder) / "copy.xlsx"
+            save_case(from_json, copy_path, keep_results=True)
+            again = load_case(copy_path)
+        print(f"{case}: workbook same as JSON: {same_values(from_json, from_excel)}, "
+              f"saved as a workbook and opened again: {same_values(from_json, again)}")

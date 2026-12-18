@@ -1,24 +1,33 @@
-"""The Load sweep page: PV curves, and how close the case is to voltage collapse."""
+"""The Load sweep page: PV curves, how close the case is to voltage collapse, and the largest
+load under each outage."""
 
 import html
 
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
-                               QProgressBar, QPushButton, QTabWidget, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
+from engine import plural
 from load_sweep import collapse_outlook, ended_by_limit
+from outage_limits import BEYOND, LOAD_CUT, LOAD_LOST, LOW_MARGIN, MIN_MARGIN, NO_SOLUTION
+from ui.n1_panel import KIND_TEXT
 from ui.plots import PlotToolbar, style_axes, style_legend
 from ui.table_model import DataFrameModel, DataFrameView
 from ui.theme import C
 
 MAX_CURVES = 8           # one per colour in the theme
+MAX_BARS = 30            # outages in the bar chart; the table has all of them
+BAR_PIXELS = 15          # height of one bar with its gap; fewer bars are drawn in a low plot
 
 
 class SweepPanel(QWidget):
     run_requested = Signal(float, float, float, bool, bool)   # from, to, step, generators too, Q limits
+    outages_requested = Signal(float, float, float, bool, bool, tuple)   # the same, and the kinds to take out
+    outage_sweep_requested = Signal(str, int)                  # table and row of one outage to sweep
     stop_requested = Signal()
     csv_requested = Signal(object, str)                        # a DataFrame, and a name for the file
 
@@ -26,6 +35,10 @@ class SweepPanel(QWidget):
         super().__init__(parent)
         self.result = None
         self.reference = None         # an earlier sweep, drawn dashed next to the new one
+        self.outages = None           # outage_limits.OutageLimits
+        self.outages_stale = False    # the case was edited after them
+        self.can_run = False
+        self.progress_kind = "sweep"
 
         def spin(value, low, high, step, tip):
             box = QDoubleSpinBox()
@@ -98,6 +111,8 @@ class SweepPanel(QWidget):
         self.tabs.addTab(pv_page, "PV curves")
         self.tabs.addTab(self.collapse_plot, "Closeness to collapse")
         self.tabs.addTab(DataFrameView(self.model, stretch_last=False), "Table")
+        self.tabs.addTab(self._outage_page(), "Under each outage")
+        self.tabs.currentChanged.connect(self._tab_changed)
 
         self.reference_button = QPushButton("Keep as reference")
         self.reference_button.setToolTip("Keeps these curves as dashed lines. Change the case (add a capacitor, for example)\n"
@@ -120,19 +135,116 @@ class SweepPanel(QWidget):
         layout.addWidget(self.tabs, stretch=1)
         self.clear()
 
+    def _outage_page(self):
+        """The tab with the largest load under each outage: a bar chart and a table."""
+        self.kind_checks = {kind: QCheckBox(text) for kind, text in KIND_TEXT.items()}
+        for kind in ("Line", "Transformer"):
+            self.kind_checks[kind].setChecked(True)
+        self.outages_button = QPushButton("Find the largest load under each outage")
+        self.outages_button.setObjectName("primary")
+        self.outages_button.setToolTip("Runs the load sweep above without any outage, and then once with each element out\n"
+                                       "of service in turn, with the same settings. The smallest of the largest loads is\n"
+                                       "the N−1 load limit.")
+        self.outages_button.clicked.connect(self._run_outages)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Take out in turn:"))
+        for box in self.kind_checks.values():
+            box.toggled.connect(lambda: self._update_run_buttons())
+            top.addWidget(box)
+        top.addStretch()
+        top.addWidget(self.outages_button)
+
+        self.outage_note = QLabel()
+        self.outage_note.setObjectName("note")
+        self.outage_note.setTextFormat(Qt.TextFormat.RichText)
+        self.outage_note.setWordWrap(True)
+
+        self.outage_plot = SweepPlot(self._draw_outages, redraw_on_resize=True)
+        self.outage_model = DataFrameModel(
+            headers={"outage": "Outage", "kind": "Kind", "from_bus": "From", "to_bus": "To", "result": "Result",
+                     "scale_max": "Largest load ×", "p_load_mw": "Load there (MW)",
+                     "change_mw": "Change (MW)", "margin_percent": "Margin (%)", "vm_min_pu": "Lowest |V| (pu)",
+                     "vm_min_bus": "at bus", "q_limit_past": "Q limit reached just past it",
+                     "cut_off_buses": "Buses cut off", "load_lost_mw": "Load cut off (MW)"},
+            formats={"scale_max": "{:.3f}", "p_load_mw": "{:.1f}", "change_mw": "{:+.1f}", "margin_percent": "{:+.1f}",
+                     "vm_min_pu": "{:.4f}", "cut_off_buses": "{:.0f}", "load_lost_mw": "{:.1f}"},
+            background=self._outage_background)
+        self.outage_view = DataFrameView(self.outage_model, stretch_last=False,
+                                         front_columns=["outage", "from_bus", "to_bus", "result", "scale_max"])
+        self.outage_view.setSelectionBehavior(DataFrameView.SelectionBehavior.SelectRows)
+        self.outage_view.setSelectionMode(DataFrameView.SelectionMode.SingleSelection)
+        self.outage_view.selectionModel().currentRowChanged.connect(lambda: self._update_outage_buttons())
+        self.outage_view.doubleClicked.connect(lambda: self._sweep_outage())
+        self.outage_view.setMinimumHeight(90)
+        self.outage_plot.setMinimumHeight(160)
+
+        self.outage_sweep_button = QPushButton("Sweep this outage")
+        self.outage_sweep_button.setToolTip("Runs the full load sweep with the selected element out, and shows its PV curves\n"
+                                            "with the ones without any outage as dashed lines. A double-click does the same.")
+        self.outage_sweep_button.clicked.connect(self._sweep_outage)
+        self.outage_csv_button = QPushButton("Save CSV…")
+        self.outage_csv_button.clicked.connect(
+            lambda: self.csv_requested.emit(self.outages.table, "largest load under each outage"))
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        buttons.addWidget(self.outage_sweep_button)
+        buttons.addWidget(self.outage_csv_button)
+
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.setChildrenCollapsible(False)
+        split.addWidget(self.outage_plot)
+        split.addWidget(self.outage_view)
+        split.setSizes([300, 300])
+
+        page = self.outage_page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 4, 0, 0)
+        layout.addLayout(top)
+        layout.addWidget(self.outage_note)
+        layout.addWidget(split, stretch=1)
+        layout.addLayout(buttons)
+        return page
+
     # ------------------------------------------------------------------ state
     def _run(self):
         self.run_requested.emit(self.start_spin.value(), self.stop_spin.value(), self.step_spin.value(),
                                 self.generators_check.isChecked(), self.limits_check.isChecked())
 
-    def set_can_run(self, can_run):
-        self.run_button.setEnabled(can_run)
+    def _run_outages(self):
+        self.outages_requested.emit(self.start_spin.value(), self.stop_spin.value(), self.step_spin.value(),
+                                    self.generators_check.isChecked(), self.limits_check.isChecked(),
+                                    tuple(k for k, box in self.kind_checks.items() if box.isChecked()))
 
-    def start_progress(self):
+    def set_can_run(self, can_run):
+        self.can_run = can_run
+        self._update_run_buttons()
+        self._update_outage_buttons()
+
+    def _update_run_buttons(self):
+        self.run_button.setEnabled(self.can_run)
+        self.outages_button.setEnabled(self.can_run and any(box.isChecked() for box in self.kind_checks.values()))
+
+    def set_counts(self, tables):
+        """Show how many elements of each kind the case has."""
+        for kind, box in self.kind_checks.items():
+            n = 0 if tables is None else len(tables[kind])
+            box.setText(f"{KIND_TEXT[kind]} ({n})")
+
+    def start_progress(self, kind="sweep"):
+        """kind: "sweep", or "outages" for the largest load under each outage."""
+        self.progress_kind = kind
         self.progress.setRange(0, 0)
+        self.progress.setFormat("Load sweep without any outage" if kind == "outages" else "")
         self.progress_row.show()
 
     def show_progress(self, done, total):
+        if self.progress_kind == "outages":
+            if done == 0:                             # still the sweep without any outage
+                return
+            self.progress.setRange(0, total)
+            self.progress.setValue(done)
+            self.progress.setFormat(f"{done} of {total} outages")
+            return
         self.progress.setRange(0, total)
         self.progress.setValue(done)
         self.progress.setFormat("Looking for the largest load" if done == total else f"Step {done} of at most {total}")
@@ -145,11 +257,16 @@ class SweepPanel(QWidget):
         self.result = self.reference = None
         self.headline.setText("A load sweep raises all the loads together until the power flow has no solution. "
                               "It gives the PV curves and shows how close the case is to voltage collapse.")
+        self.show_outages(None)
         self._refresh()
 
     def mark_stale(self):
+        stale = "<b>Out of date:</b> the case was edited after this sweep. "
         if self.result is not None and "Out of date" not in self.headline.text():
-            self.headline.setText("<b>Out of date:</b> the case was edited after this sweep. " + self.headline.text())
+            self.headline.setText(stale + self.headline.text())
+        if self.outages is not None and "Out of date" not in self.outage_note.text():
+            self.outages_stale = True
+            self.outage_note.setText(stale + self.outage_note.text())
 
     def _toggle_reference(self):
         self.reference = None if self.reference is not None else self.result
@@ -172,11 +289,12 @@ class SweepPanel(QWidget):
         if s is None:
             return
         last = s.points[-1]
+        label = f"With {html.escape(s.label)}: " if s.label else ""
         if not np.isfinite(s.scale_failed):
-            text = (f"<b>Solved up to loads × {s.scale_max:g}</b> ({last.p_load_mw:.1f} MW)"
+            text = (f"{label}<b>Solved up to loads × {s.scale_max:g}</b> ({last.p_load_mw:.1f} MW)"
                     f"{', stopped' if s.stopped else ', the end of the range'}. The largest load is higher than this.")
         else:
-            text = (f"<b>Largest load: × {s.scale_max:.3f}</b> ({last.p_load_mw:.1f} MW). Lowest |V| there: "
+            text = (f"{label}<b>Largest load: × {s.scale_max:.3f}</b> ({last.p_load_mw:.1f} MW). Lowest |V| there: "
                     f"{np.nanmin(last.vm_pu):.4f} pu at {html.escape(s.critical_bus())}.")
             if last.critical:
                 text += " Critical buses: " + ", ".join(html.escape(bus) for bus, _ in last.critical) + "."
@@ -189,7 +307,8 @@ class SweepPanel(QWidget):
             text += f"<br>Q limits reached: {shown}{f' and {len(limits) - 6} more' if len(limits) > 6 else ''}."
         r = self.reference
         if r is not None and r is not s:
-            text += (f"<br>Reference: × {r.scale_max:.3f} ({r.points[-1].p_load_mw:.1f} MW). "
+            which = f" ({html.escape(r.label)})" if r.label else ""
+            text += (f"<br>Reference{which}: × {r.scale_max:.3f} ({r.points[-1].p_load_mw:.1f} MW). "
                      f"Change: <b>{s.scale_max - r.scale_max:+.3f}</b> ({last.p_load_mw - r.points[-1].p_load_mw:+.1f} MW).")
         self.headline.setText(text)
 
@@ -206,6 +325,157 @@ class SweepPanel(QWidget):
     def draw(self):
         self.pv_plot.draw()
         self.collapse_plot.draw()
+        self.outage_plot.draw()
+
+    def _tab_changed(self, index):
+        """The buttons in the corner belong to the sweep, not to the outages."""
+        corner = self.tabs.cornerWidget()
+        on_outages = self.tabs.widget(index) is self.outage_page
+        if corner is not None:
+            corner.setVisible(not on_outages)
+        # The outage tab has its own summary, which also gives the largest load without outages
+        self.headline.setVisible(not on_outages)
+
+    # ------------------------------------------------------------------ outages
+    def show_outages(self, study):
+        """Show the largest load under each outage, or nothing (None)."""
+        self.outages = study if study is not None and study.table is not None else None
+        self.outages_stale = False
+        if study is None:
+            self.outage_note.setText(
+                "Finds the largest load with each line or transformer out of service in turn, using the settings above. "
+                "The smallest of them is the <b>N−1 load limit</b>: up to there the network has a solution after any "
+                f"one of these outages. Planning criteria ask for some margin, e.g. WECC {MIN_MARGIN:.0%} above the "
+                "peak load.")
+        elif self.outages is None:
+            self.outage_note.setText(html.escape(study.messages[-1].text))
+        else:
+            self.outage_note.setText(self._outage_text(study))
+        table = None if self.outages is None else self.outages.table.drop(columns=["above_range"])
+        self.outage_model.set_dataframe(table)
+        if table is not None and len(table):
+            self.outage_view.selectRow(0)
+        self.outage_csv_button.setEnabled(self.outages is not None)
+        self._update_outage_buttons()
+        self.outage_plot.draw()
+
+    def _outage_text(self, study):
+        table, base = study.table, study.base
+        stopped = f" Stopped after {len(table)} of {study.n_outages}." if study.stopped else ""
+        text = f"{plural(len(table), 'outage')} in {study.time_s:.0f} s.{stopped} "
+        counts = table["result"].value_counts()
+        n_lost = counts.get(LOAD_LOST, 0)
+        lost = (f"<br>{plural(n_lost, 'outage')} {'cuts' if n_lost == 1 else 'cut'} off buses with load at any load "
+                f"level, so {'it is' if n_lost == 1 else 'they are'} left out of the limit and the bars.") if n_lost else ""
+        if study.limit_row < 0:
+            return text + "<b>No N−1 load limit:</b> every outage cuts off buses with load." + lost
+        worst = table.iloc[study.limit_row]
+        if worst["result"] == NO_SOLUTION:
+            return text + f"<b>With {html.escape(study.limit_outage)} out there is no solution even without load.</b>" + lost
+        if worst["result"] == BEYOND:
+            return text + (f"<b>Every outage still solves at loads × {study.limit:g}</b>, the end of the range. "
+                           f"Raise the end to find the N−1 load limit.") + lost
+        margin = f"{worst['margin_percent']:+.1f} % from loads × {base.start:g}"
+        so_far = " of the outages done so far" if study.stopped else ""
+        text += (f"<b>N−1 load limit{so_far}: × {study.limit:.3f}</b> ({worst['p_load_mw']:.1f} MW, {margin}), set by "
+                 f"<b>{html.escape(study.limit_outage)}</b> out. Without any outage: × {base.scale_max:.3f} "
+                 f"({base.points[-1].p_load_mw:.1f} MW).")
+        n_cut, n_low = counts.get(LOAD_CUT, 0), counts.get(LOW_MARGIN, 0)
+        if n_cut or n_low:
+            text += (f"<br>{plural(n_cut, 'outage')} {'needs' if n_cut == 1 else 'need'} load to be cut, "
+                     f"{plural(n_low, 'outage')} {'leaves' if n_low == 1 else 'leave'} less than "
+                     f"{MIN_MARGIN:.0%} margin.")
+        else:
+            text += f"<br>Every {'other ' if n_lost else ''}outage leaves at least {MIN_MARGIN:.0%} margin."
+        return text + lost
+
+    def _outage_background(self, row, column):
+        if column != "result":
+            return None
+        colour = {NO_SOLUTION: C.BAD_BACKGROUND, LOAD_CUT: C.BAD_BACKGROUND, LOAD_LOST: C.BAD_BACKGROUND,
+                  LOW_MARGIN: C.WARN_BACKGROUND}.get(self.outage_model.dataframe()["result"].iat[row])
+        return QColor(colour) if colour else None
+
+    def _selected_outage(self):
+        """Row of outages.table that is selected, or None."""
+        index = self.outage_view.currentIndex()
+        if self.outages is None or not index.isValid() or not self.outage_view.selectionModel().hasSelection():
+            return None
+        return self.outage_view.proxy.mapToSource(index).row()
+
+    def _update_outage_buttons(self):
+        k = self._selected_outage()
+        self.outage_sweep_button.setEnabled(self.can_run and k is not None
+                                            and self.outages.table["result"].iat[k] != NO_SOLUTION)
+
+    def _sweep_outage(self):
+        k = self._selected_outage()
+        if k is not None and self.outage_sweep_button.isEnabled():
+            detail = self.outages.details[k]
+            self.outage_sweep_requested.emit(detail["table"], detail["row"])
+
+    def _outage_row(self, table, row):
+        for k, detail in enumerate(self.outages.details):
+            if detail["table"] == table and detail["row"] == row:
+                return k
+        return None
+
+    def outage_label(self, table, row):
+        """How a sweep of one outage is named, e.g. "Line 3 out"."""
+        k = self._outage_row(table, row)
+        return f"{table} {row} out" if k is None else f"{self.outages.table['outage'].iat[k]} out"
+
+    def outage_value(self, table, row, column):
+        """A value of the outage's row, e.g. its largest load scale; NaN if it isn't there."""
+        k = self._outage_row(table, row)
+        return np.nan if k is None else self.outages.table[column].iat[k]
+
+    def _draw_outages(self, figure):
+        n = self.outages
+        if n is None:
+            return "No results"
+        room = int((figure.get_figheight() * figure.dpi - 75) // BAR_PIXELS)     # bars that fit
+        drawable = n.table[np.isfinite(n.table["scale_max"]) & (n.table["result"] != LOAD_LOST)]
+        shown = drawable.head(max(3, min(MAX_BARS, room)))
+        if not len(shown):
+            return "No outage to draw: see the table"
+        start = n.base.start
+        ax = figure.add_subplot()
+        y = np.arange(len(shown))
+        colours = [C.BAD if r == LOAD_CUT else C.WARN if r == LOW_MARGIN else C.SERIES[0] for r in shown["result"]]
+        # Each bar starts at the starting load, so its length is the margin (to the left: load to be cut)
+        ax.barh(y, shown["scale_max"] - start, left=start, color=colours, height=0.68, zorder=2)
+        for k, (value, result, cut) in enumerate(zip(shown["scale_max"], shown["result"], shown["cut_off_buses"])):
+            text = f"≥ {value:g}" if result == BEYOND else f"{value:.3f}"
+            if cut > 0:
+                text += f"  ({plural(int(cut), 'bus')} cut off)"
+            ax.annotate(text, (value, k), xytext=(3 if value >= start else -3, 0), textcoords="offset points",
+                        va="center", ha="left" if value >= start else "right", fontsize=6.5, color=C.TEXT)
+        names = [f"{o}  ({f}–{t})" if t else f"{o}  ({f})"
+                 for o, f, t in zip(shown["outage"], shown["from_bus"], shown["to_bus"])]
+        ax.set_yticks(y, names, fontsize=7)
+        ax.set_ylim(len(shown) - 0.5, -0.6)                     # the worst at the top
+        ax.axvline(start, color=C.MUTED, lw=1.1, zorder=3, label=f"start, × {start:g}")
+        ax.axvline(start * (1 + MIN_MARGIN), color=C.WARN, lw=1.0, ls="--", zorder=3,
+                   label=f"{MIN_MARGIN:.0%} margin")
+        base = n.base
+        if np.isfinite(base.scale_failed):
+            ax.axvline(base.scale_max, color=C.GOOD, lw=1.2, ls="-.", zorder=3,
+                       label=f"no outage, × {base.scale_max:.3f}")
+        low = min(start, shown["scale_max"].min())
+        high = max(shown["scale_max"].max(), base.scale_max)
+        pad = 0.08 * (high - low) or 0.1
+        ax.set_xlim(low - pad, high + 2.5 * pad)                  # room for the labels at the right
+        ax.set_xlabel("Largest load (loads ×)")
+        title = (f"The lowest {len(shown)} of {plural(len(drawable), 'outage')}" if len(shown) < len(drawable)
+                 else f"All {plural(len(drawable), 'outage')}")
+        ax.set_title(title, fontsize=8, loc="left", pad=4, color=C.TEXT)
+        style_axes(ax)
+        ax.grid(False, axis="y")
+        legend = ax.legend(fontsize=7, loc="lower right", bbox_to_anchor=(1, 1), ncol=3, frameon=False,
+                           borderaxespad=0.2, handlelength=1.6, columnspacing=1.2)
+        style_legend(legend)
+        return ""
 
     def _fill_bus_list(self):
         """All buses, the critical ones first. The first five are ticked."""
@@ -291,7 +561,7 @@ class SweepPanel(QWidget):
         outlook = collapse_outlook(s)
         ax_q, ax_s, ax_e = figure.subplots(3, 1, sharex=True, height_ratios=[1, 1, 1.4])
 
-        pairs = [(s, "-o", 1.0)] + ([(self.reference, "--", 0.75)] if self.reference not in (None, s) else [])
+        pairs = [(s, "-o", 1.0)] + ([(self.reference, "--", 0.75)] if self.reference is not None and self.reference is not s else [])
         for sweep, style, alpha in pairs:
             at = sweep.array("scale")
             ax_q.plot(at, sweep.array("q_reserve_mvar"), style, ms=2.5, lw=1.4, color=C.SERIES[0], alpha=alpha)
@@ -326,11 +596,17 @@ class SweepPlot(QWidget):
     """A matplotlib plot with the toolbar, drawn by a function(figure) that returns a text to show
     instead if there is nothing to draw."""
 
-    def __init__(self, drawer, parent=None):
+    def __init__(self, drawer, parent=None, redraw_on_resize=False):
         super().__init__(parent)
         self.drawer = drawer
         self.figure = Figure(dpi=100, layout="constrained")
         self.canvas = FigureCanvasQTAgg(self.figure)
+        if redraw_on_resize:                     # for a drawer that fits its content to the size
+            self.resize_timer = QTimer(self)
+            self.resize_timer.setSingleShot(True)
+            self.resize_timer.setInterval(150)
+            self.resize_timer.timeout.connect(self.draw)
+            self.canvas.resizeEvent = self._canvas_resized
         self.toolbar = PlotToolbar(self.canvas, self, coordinates=False)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -339,6 +615,10 @@ class SweepPlot(QWidget):
 
     def redraw(self):
         self.draw()
+
+    def _canvas_resized(self, event):
+        FigureCanvasQTAgg.resizeEvent(self.canvas, event)
+        self.resize_timer.start()
 
     def draw(self):
         self.figure.clear()

@@ -72,9 +72,17 @@ def solution_jacobian(net):
 
 def on_lower_branch(net):
     """True if a solution is on the lower part of the PV curve. net: engine.SolvedNetwork."""
-    J, non_slack, _ = solution_jacobian(net)
+    return lower_branch(net.Ybus, net.bus_type, net.V_mag, net.V_ang)
+
+
+def lower_branch(Ybus, bus_type, V_mag, V_ang):
+    """The same for a solution given by its Ybus, bus types (at the end of the solve) and voltages."""
+    non_slack = [k for k, t in enumerate(bus_type) if t != "slack"]
     if not non_slack:
         return False
+    pq = [k for k, t in enumerate(bus_type) if t == "pq"]
+    P_calc, Q_calc = power_injections(Ybus, V_mag, V_ang)
+    J = jacobian_sparse(jacobian_pattern(Ybus, non_slack, pq), V_mag, V_ang, P_calc, Q_calc)
     try:
         return determinant_sign(splu(J)) < 0
     except RuntimeError:                                 # "Factor is exactly singular": at the nose

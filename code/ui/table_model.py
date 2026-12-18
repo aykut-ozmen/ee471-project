@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHeaderView, QStyledItemDelegate,
-                               QTableView)
+from PySide6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QApplication, QComboBox, QHeaderView,
+                               QStyledItemDelegate, QTableView)
 
 from ui.theme import C
 
@@ -105,7 +105,9 @@ class DataFrameModel(QAbstractTableModel):
         if value is None or (isinstance(value, float) and math.isnan(value)):
             return ""
         if column in self.formats:
-            return self.formats[column].format(value)
+            text = self.formats[column].format(value)
+            # A tiny negative number (e.g. -1e-9 MW) would show as "-0.00"
+            return text[1:] if text.startswith("-") and not any(d in text for d in "123456789") else text
         if isinstance(value, Integral):
             return str(int(value))
         if isinstance(value, Real):
@@ -200,6 +202,8 @@ class ChoiceDelegate(QStyledItemDelegate):
         if column in model.choices:
             combo = QComboBox(parent)
             combo.addItems([str(v) for v in model.choices[column]()])
+            # Picking an item finishes the edit, so it counts at once (e.g. for F5 straight after)
+            combo.activated.connect(lambda _, editor=combo: self._finish(editor))
             return combo
         return super().createEditor(parent, option, index)
 
@@ -209,6 +213,10 @@ class ChoiceDelegate(QStyledItemDelegate):
             editor.showPopup()
         else:
             super().setEditorData(editor, index)
+
+    def _finish(self, editor):
+        self.commitData.emit(editor)
+        self.closeEditor.emit(editor, QAbstractItemDelegate.EndEditHint.NoHint)
 
     def setModelData(self, editor, model, index):
         if isinstance(editor, QComboBox):
@@ -265,6 +273,16 @@ class DataFrameView(QTableView):
         header = self.horizontalHeader()
         for c in range(header.count()):
             header.resizeSection(c, max(60, min(header.sectionSize(c) + 12, 260)))
+
+    def commit_open_editor(self):
+        """Saves an edit that is still open in a cell. A shortcut such as F5 doesn't take the
+        focus out of the cell, so without this the run would use the old value."""
+        editor = QApplication.focusWidget()
+        while editor is not None and editor.parentWidget() is not self.viewport():
+            editor = editor.parentWidget()
+        if editor is not None and self.state() == QAbstractItemView.State.EditingState:
+            self.commitData(editor)
+            self.closeEditor(editor, QAbstractItemDelegate.EndEditHint.NoHint)
 
     def keyPressEvent(self, event):
         if event.matches(QKeySequence.StandardKey.Copy):
