@@ -53,6 +53,12 @@ class Settings:
     # P and Q of every load, and P of every generator, are multiplied by these.
     load_scale: float = 1.0
     gen_scale: float = 1.0
+    # Every external grid of an island is a slack (otherwise the first one; the others are PQ).
+    all_grids_slack: bool = False
+    # A line with one end at a bus out of service stays connected at its other end (open at the
+    # dead end), instead of going out with the bus. Settings → Network model. A transformer
+    # always goes out with either of its buses.
+    open_ended_branches: bool = True
 
 
 @dataclass
@@ -83,6 +89,7 @@ class SolvedNetwork:
     V_set: np.ndarray        # start voltages: the set-points of the PV and slack buses, else 1
     V_mag: np.ndarray        # the solution
     V_ang: np.ndarray
+    V_ang0: np.ndarray = None    # the flat-start angles (slack angle minus the phase shifts on the way)
 
 
 @dataclass
@@ -327,7 +334,8 @@ def check_plausible(branches, result):
     """Warn if the solution is probably not the normal operating point.
 
     The power flow equations have more than one solution. The normal one has voltages near 1 pu
-    and small angles across the branches, and a Jacobian with a positive determinant.
+    and small angles across the branches, and a Jacobian whose determinant has the same sign as
+    at the flat start (usually positive).
     Newton-Raphson can also end at another one, where the network can't be operated.
     """
     low = [k for k, v in enumerate(result.vm_pu) if v < LOW_VOLTAGE_PU]
@@ -343,10 +351,34 @@ def check_plausible(branches, result):
         pairs = [f"{result.bus_names[i[b]]} – {result.bus_names[j[b]]}" for b in wide]
         reasons.append(f"the angle across {name_list(pairs)} is more than {MAX_ANGLE_DEG:g}°")
     if on_lower_branch(result.network):
-        reasons.append("it is on the lower part of the PV curve (the determinant of the Jacobian is negative)")
+        reasons.append("it is on the lower part of the PV curve (the determinant of the Jacobian has the "
+                       "other sign than at the flat start)")
     if reasons:
         result.warning(f"This solution is probably not the normal operating point: {', and '.join(reasons)}. "
                        f"The equations have more than one solution, and Newton-Raphson can end at the wrong one.")
+
+
+def open_branch_note(tables, idx, branches, open_ends, result):
+    """Say what happens to the lines and transformers that end at a bus out of service."""
+    bus_on = buses_in_service(tables, idx)
+    names = list(tables["Node"]["name"])
+    dead = {"Line": {}, "Transformer": {}}       # dead bus -> branches that end there
+    for table, a, b in [("Line", "from_node", "to_node"), ("Transformer", "hv_node", "lv_node")]:
+        df = tables[table]
+        for name, from_bus, to_bus, on in zip(df["name"], df[a], df[b], service_flags(df)):
+            i, j = idx[from_bus], idx[to_bus]
+            if on and bus_on[i] != bus_on[j]:
+                dead[table].setdefault(names[j] if bus_on[i] else names[i], []).append(name)
+    lines = "; ".join(f"{name_list(found)} at {bus}" for bus, found in dead["Line"].items())
+    if lines and open_ends:
+        result.info(f"Lines open at a bus out of service, still connected at the other end: {lines}. Their "
+                    f"charging still loads the live end. Settings → Network model changes this.")
+    elif lines:
+        result.info(f"Lines out of service with their bus: {lines}. Settings → Network model can keep them "
+                    f"connected at the live end instead.")
+    transformers = "; ".join(f"{name_list(found)} at {bus}" for bus, found in dead["Transformer"].items())
+    if transformers:
+        result.info(f"Transformers out of service with their bus: {transformers}.")
 
 
 def scaled_case(tables, settings, result):
@@ -447,7 +479,7 @@ def run_power_flow(tables, settings=None, start=None):
     result.bus_names = list(idx.keys())
     result.in_service = buses_in_service(tables, idx)
     islands = find_islands(tables, idx)
-    bus_type, notes = assign_bus_types(tables, idx, islands, settings.auto_slack)
+    bus_type, notes = assign_bus_types(tables, idx, islands, settings.auto_slack, settings.all_grids_slack)
     result.timings_s["topology"] = perf_counter() - t
     result.bus_types = list(bus_type)
     result.islands = [[result.bus_names[k] for k in island.buses] for island in islands]
@@ -463,8 +495,9 @@ def run_power_flow(tables, settings=None, start=None):
 
     # 2. Network model: Ybus
     t = perf_counter()
-    branches = branch_admittances(tables, idx)
+    branches = branch_admittances(tables, idx, settings.open_ended_branches)
     Ybus, Y_branch = build_ybus(tables, idx, branches)
+    open_branch_note(tables, idx, branches, settings.open_ended_branches, result)
     result.timings_s["Ybus"] = perf_counter() - t
 
     # 3. Specified injections and starting voltages
@@ -472,6 +505,7 @@ def run_power_flow(tables, settings=None, start=None):
     P_load, Q_load = bus_loads(tables, idx)
     bus_type, P_spec, Q_spec, V_mag, V_ang = bus_data(tables, idx, bus_type, (P_load, Q_load))
     V_ang = start_angles(branches, bus_type, V_ang)
+    V_ang0 = V_ang.copy()                    # the flat start, for telling the two branches of the PV curve apart
     V_set, at_limit = V_mag, None
     if start is not None and start.converged and start.bus_names == result.bus_names:
         V_mag, V_ang, at_limit = starting_point(start, islands, bus_type, V_mag, V_ang)
@@ -587,7 +621,7 @@ def run_power_flow(tables, settings=None, start=None):
     result.network = SolvedNetwork(
         tables=tables, settings=settings, idx=idx, on=on, branches=branches, Ybus=Ybus, Y_branch=Y_branch,
         start_types=on_types, bus_type=q_run.bus_type, at_limit=q_run.at_limit, P_spec=P_on, Q_spec=Q_on,
-        Q_min=Q_min, Q_max=Q_max, V_set=V_set[on], V_mag=V_mag, V_ang=V_ang)
+        Q_min=Q_min, Q_max=Q_max, V_set=V_set[on], V_mag=V_mag, V_ang=V_ang, V_ang0=V_ang0[on])
 
     # 6. Generator output and Q limits
     result.p_load_mw = float(P_load[on].sum() * result.base_mva)

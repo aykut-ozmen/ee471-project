@@ -18,7 +18,7 @@ from scipy.sparse.csgraph import connected_components
 
 from checks import name_list
 from engine import (LIMIT_MARGIN_PU, MAX_LOADING_PERCENT, Message, PowerFlowResult, plural, run_power_flow)
-from network import start_angles
+from network import branch_ends, start_angles
 from results import branch_flows
 from solver import ZERO_VOLTAGE, newton_raphson, newton_raphson_q_limits
 from topology import is_on, service_flags
@@ -136,7 +136,7 @@ def run_n1(tables, settings, kinds=("Line", "Transformer"), progress=None):
         element = tables[table].iloc[row]
         branch = branch_at.get((table, row))
         if branch is not None:
-            buses = (base.bus_names[branch.i], base.bus_names[branch.j])
+            buses = branch_ends(table, element)          # also right for a branch open at one end
             rest = [br for br in net.branches if br is not branch]
             whole = n_groups(rest, len(net.idx)) == groups       # every bus is still connected
         else:

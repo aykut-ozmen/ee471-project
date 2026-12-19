@@ -81,12 +81,14 @@ BADGE_COLOURS = {
     "NO RESULTS": "BADGE_NEUTRAL",
     "RUNNING…": "BADGE_BUSY",
     "CONVERGED": "BADGE_GOOD",
+    "CONVERGED · Q LIMITS UNSETTLED": "BADGE_WARN",
     "NOT CONVERGED": "BADGE_BAD",
     "NOT SOLVED": "BADGE_BAD",
     "VIOLATIONS": "BADGE_BAD",
     "OUT OF DATE": "BADGE_WARN",
 }
-STATUS_WORDS = {"CONVERGED": "Converged", "NOT CONVERGED": "Not converged", "NOT SOLVED": "Not solved"}
+STATUS_WORDS = {"CONVERGED": "Converged", "CONVERGED · Q LIMITS UNSETTLED": "Converged, Q limits unsettled",
+                "NOT CONVERGED": "Not converged", "NOT SOLVED": "Not solved"}
 
 
 def badge_style(badge):
@@ -160,6 +162,9 @@ class MainWindow(QMainWindow):
         self.edited_during_run = False # the case was edited while the power flow was running
         self.case_stale = False        # the case was edited after the last run
         self.run_state = None          # the solver box as it was for the last run, see _solver_state
+        self.n1_state = None           # ... for the N−1 sweep shown
+        self.sweep_state = None        # ... for the load sweep shown, see _sweep_state
+        self.outages_state = None      # ... for the largest loads under the outages
         self._pending_dialog = None   # error dialog to show once a run has finished
         self.store = QSettings()  # remembers window size and last folder between sessions
         self.manual_window = None     # the User's Manual, made the first time it is opened
@@ -437,6 +442,10 @@ class MainWindow(QMainWindow):
         self.auto_slack_check = QCheckBox("Pick a slack automatically")
         self.auto_slack_check.setToolTip("An island with a generator but no slack is not solved by default.\n"
                                          "With this on, the bus of its largest generator becomes the slack.")
+        self.all_grids_check = QCheckBox("Every external grid is a slack")
+        self.all_grids_check.setToolTip("By default the first external grid of an island is its slack, and any other one\n"
+                                        "injects its p_mw and q_mvar (PQ). With this on, every external grid is a slack:\n"
+                                        "each holds its own |V| and angle, and the network decides how they share the power.")
 
         self.q_limits_check = QCheckBox("Enforce generator Q limits")
         self.q_limits_check.setToolTip("Keeps the generators within min_q_mvar and max_q_mvar. A PV bus that would pass a limit\n"
@@ -448,6 +457,10 @@ class MainWindow(QMainWindow):
         options_row.addWidget(self.auto_slack_check)
         options_row.addStretch()
         form.addRow("Options", options_row)
+        grids_row = QHBoxLayout()
+        grids_row.addWidget(self.all_grids_check)
+        grids_row.addStretch()
+        form.addRow("", grids_row)
 
         self.run_button = QPushButton("Run power flow (F5)")
         self.run_button.setObjectName("primary")
@@ -458,7 +471,7 @@ class MainWindow(QMainWindow):
         for signal in (self.tol_edit.textChanged, self.iter_spin.valueChanged, self.limits_combo.currentTextChanged,
                        self.vmin_spin.valueChanged, self.vmax_spin.valueChanged, self.load_scale_spin.valueChanged,
                        self.gen_scale_spin.valueChanged, self.same_scale_check.toggled, self.q_limits_check.toggled,
-                       self.auto_slack_check.toggled):
+                       self.auto_slack_check.toggled, self.all_grids_check.toggled):
             signal.connect(lambda *_: self._update_stale_badge())
         return box
 
@@ -491,12 +504,24 @@ class MainWindow(QMainWindow):
         return ""
 
     def _solver_state(self):
-        """What the solver box says, to see whether it changed after a run."""
+        """What the solver box (and Settings → Network model) says, to see whether it changed after a run."""
         manual = self.limits_combo.currentText() == "Manual"
-        return (self.tol_edit.text().strip(), self.iter_spin.value(), manual,
+        tol = self.tol_edit.text().strip()
+        try:
+            tol = float(tol)                     # "1e-6" and "0.000001" are the same tolerance
+        except ValueError:
+            pass
+        return (tol, self.iter_spin.value(), manual,
                 (self.vmin_spin.value(), self.vmax_spin.value()) if manual else None,
                 self.load_scale_spin.value(), self.gen_scale_spin.value(), self.same_scale_check.isChecked(),
-                self.q_limits_check.isChecked(), self.auto_slack_check.isChecked())
+                self.q_limits_check.isChecked(), self.auto_slack_check.isChecked(), self.all_grids_check.isChecked(),
+                self.prefs.open_ended_branches)
+
+    def _sweep_state(self):
+        """The part of the solver state that a study on the Load sweep page uses: not the scales
+        or the Q limits, which the page sets itself."""
+        state = self._solver_state()
+        return state[:4] + state[8:]
 
     def _stale_reasons(self):
         reasons = ["the case was edited"] if self.case_stale else []
@@ -505,11 +530,16 @@ class MainWindow(QMainWindow):
         return reasons
 
     def _update_stale_badge(self):
-        """OUT OF DATE when the case or the solver settings changed after the run that is shown."""
+        """OUT OF DATE when the case or the solver settings changed after the run that is shown.
+        The pages of the studies say so too, each for the settings it was run with."""
         reasons = self._stale_reasons() if self.result is not None else []
         self.stale_badge.setVisible(bool(reasons))
         if reasons:
             self.stale_badge.setToolTip(f"{' and '.join(reasons).capitalize()} after this run. Press F5 to run it again.")
+        self.n1_panel.settings_changed(self.n1_state is not None and self._solver_state() != self.n1_state)
+        sweep = self._sweep_state()
+        self.sweep_panel.settings_changed(self.sweep_state is not None and sweep != self.sweep_state,
+                                          self.outages_state is not None and sweep != self.outages_state)
 
     def _stale_note(self):
         """For a saved report or results: why they may not match what is on the screen."""
@@ -835,6 +865,8 @@ class MainWindow(QMainWindow):
 
         settings = Settings(tol_pu=tol, max_iter=self.iter_spin.value(),
                             auto_slack=self.auto_slack_check.isChecked(),
+                            all_grids_slack=self.all_grids_check.isChecked(),
+                            open_ended_branches=self.prefs.open_ended_branches,
                             enforce_q_limits=self.q_limits_check.isChecked(),
                             load_scale=self.load_scale_spin.value(), gen_scale=self.gen_scale_spin.value())
         if self.limits_combo.currentText() == "Manual":
@@ -973,6 +1005,7 @@ class MainWindow(QMainWindow):
             return
         tables = self._copy_of_case()
         self.study_case = (tables, settings)
+        self.study_state = self._solver_state()
         self.n1_panel.start_progress()
         self._start_job(lambda progress: run_n1(tables, settings, kinds, progress), self._on_n1_result,
                         "N−1 sweep", self.n1_panel.show_progress, self.n1_panel.end_progress)
@@ -980,9 +1013,11 @@ class MainWindow(QMainWindow):
     def _on_n1_result(self, result):
         self.messages.add_messages(result.messages)
         self.n1_case = self.study_case
+        self.n1_state = self.study_state
         self.n1_panel.show_result(result)
         if self.edited_during_run:
             self.n1_panel.mark_stale()
+        self._update_stale_badge()
 
     def run_sweep(self, start, stop, step, scale_generators, enforce_q_limits):
         """Raise the load step by step, in the background."""
@@ -990,15 +1025,18 @@ class MainWindow(QMainWindow):
         if settings is None:
             return
         tables = self._copy_of_case()
+        self.study_state = self._sweep_state()
         self.sweep_panel.start_progress("sweep")
         self._start_job(lambda progress: run_sweep(tables, settings, start, stop, step, scale_generators, progress),
                         self._on_sweep_result, "load sweep", self.sweep_panel.show_progress, self.sweep_panel.end_progress)
 
     def _on_sweep_result(self, result):
         self.messages.add_messages(result.messages)
+        self.sweep_state = self.study_state
         self.sweep_panel.show_result(result)
         if self.edited_during_run:
             self.sweep_panel.mark_stale()
+        self._update_stale_badge()
 
     def _sweep_settings(self, start, stop, enforce_q_limits):
         """The solver settings for a study on the Load sweep page, or None if they are wrong."""
@@ -1016,6 +1054,7 @@ class MainWindow(QMainWindow):
         if settings is None or not kinds:
             return
         tables = self._copy_of_case()
+        self.study_state = self._sweep_state()
         self.sweep_panel.start_progress("outages")
         self._start_job(lambda progress: run_outage_limits(tables, settings, start, stop, step, scale_generators,
                                                            kinds, progress),
@@ -1025,10 +1064,13 @@ class MainWindow(QMainWindow):
     def _on_outage_limits(self, study):
         self.messages.add_messages(study.messages)
         if study.base is not None and study.base.points:
+            self.sweep_state = self.study_state
             self.sweep_panel.show_result(study.base)
+        self.outages_state = self.study_state
         self.sweep_panel.show_outages(study)
         if self.edited_during_run:
             self.sweep_panel.mark_stale()
+        self._update_stale_badge()
 
     def work_out_limits(self, names):
         """The N−1 load limit of the kept versions (Compare → Costs), with the settings of the Load sweep page."""
@@ -1106,44 +1148,65 @@ class MainWindow(QMainWindow):
                                                    base.scale_generators, progress, label=label),
                         show, f"load sweep, {label}", self.sweep_panel.show_progress, self.sweep_panel.end_progress)
 
+    def _busy(self):
+        """True, with a message, while a calculation runs: one at a time."""
+        if self.worker is not None:
+            self.messages.add("warning", "Wait until the calculation has finished (or press Stop), then try again.")
+        return self.worker is not None
+
     def compare_outage(self, table, row):
         """Show one outage of the N-1 sweep next to the base case, on the Compare page."""
+        if self._busy():
+            return
         tables, settings = self.n1_case
         base = self.n1_panel.result.base
         changed = outage_case(tables, table, row)
-        result = run_power_flow(changed, settings, start=base)
-        if not result.converged:                     # as in the sweep: once more from a flat start
-            result = run_power_flow(changed, settings)
         name = f"{tables[table]['name'].iloc[row]} out"
-        self.compare_panel.keep("N−1 base case", Version("", tables, base, settings))
-        self.compare_panel.keep(name, Version("", changed, result, settings))
-        self.compare_panel.refresh(a="N−1 base case", b=name)
-        self.pages.setCurrentWidget(self.compare_panel)
+
+        def solve(progress):
+            result = run_power_flow(changed, settings, start=base)
+            if not result.converged:                 # as in the sweep: once more from a flat start
+                result = run_power_flow(changed, settings)
+            return result
+
+        def show(result):
+            self.compare_panel.keep("N−1 base case", Version("", tables, base, settings))
+            self.compare_panel.keep(name, Version("", changed, result, settings))
+            self.compare_panel.refresh(a="N−1 base case", b=name)
+            self.pages.setCurrentWidget(self.compare_panel)
+        self._start_job(solve, show, name)
 
     def find_exact_amount(self):
         latest = self.compare_panel.latest
-        if latest is not None:
-            self.actions.find_amount(latest.tables, latest.settings)
+        if latest is not None and not self._busy():
+            job, show = self.actions.amount_job(latest.tables, latest.settings)
+            self._start_job(job, show, "finding the exact amount")
 
     def test_injection(self, bus, quantity, amount):
         """Solve a copy of the case with more Q or P at one bus, and compare it with the last run."""
         latest = self.compare_panel.latest
-        if latest is None:
+        if latest is None or self._busy():
             return
         tables, settings = latest.tables, latest.settings
         changed = with_injection(tables, bus, quantity, amount, settings.load_scale)
-        result = run_power_flow(changed, settings, start=latest.result)
-        if not result.converged:
-            result = run_power_flow(changed, settings)
         name = f"{amount:+g} {'MVAr' if quantity == 'Q' else 'MW'} at {bus}"
-        self.compare_panel.keep("Before", latest)
-        self.compare_panel.keep(name, Version("", changed, result, settings))
-        self.compare_panel.refresh(a="Before", b=name)
-        self.messages.add("info", f"Tested {name}: " + (f"P losses {latest.result.p_loss_mw:.3f} → {result.p_loss_mw:.3f} MW, "
-                                  f"voltage violations {sum(latest.result.count_violations())} → "
-                                  f"{sum(result.count_violations())}. The open case didn't change."
-                                  if result.converged else "no solution."))
-        self.pages.setCurrentWidget(self.compare_panel)
+
+        def solve(progress):
+            result = run_power_flow(changed, settings, start=latest.result)
+            if not result.converged:
+                result = run_power_flow(changed, settings)
+            return result
+
+        def show(result):
+            self.compare_panel.keep("Before", latest)
+            self.compare_panel.keep(name, Version("", changed, result, settings))
+            self.compare_panel.refresh(a="Before", b=name)
+            self.messages.add("info", f"Tested {name}: " + (
+                f"P losses {latest.result.p_loss_mw:.3f} → {result.p_loss_mw:.3f} MW, "
+                f"voltage violations {sum(latest.result.count_violations())} → "
+                f"{sum(result.count_violations())}. The open case didn't change." if result.converged else "no solution."))
+            self.pages.setCurrentWidget(self.compare_panel)
+        self._start_job(solve, show, f"testing {name}")
 
     def restore_version(self, version):
         """Make the case of a version that was kept the open case again."""
@@ -1231,7 +1294,7 @@ class MainWindow(QMainWindow):
             return
 
         if result.converged:
-            status = "CONVERGED"
+            status = "CONVERGED" if result.q_settled else "CONVERGED · Q LIMITS UNSETTLED"
         elif result.mismatch_history:
             status = "NOT CONVERGED"
         else:
@@ -1401,7 +1464,9 @@ class MainWindow(QMainWindow):
                                 f"{float(network['base_mva'][0]):g} MVA · {float(network['f_hz'][0]):g} Hz · {file_name}")
 
     def _fill_summary(self):
-        self.summary.show_result(self.result, self.status_text, C.GOOD if self.result.converged else C.BAD)
+        r = self.result
+        colour = (C.GOOD if r.q_settled else C.WARN) if r.converged else C.BAD
+        self.summary.show_result(r, self.status_text, colour)
 
     def _bus_filter_toggled(self, box, checked):
         """The three filters work one at a time: ticking one unticks the others."""
@@ -1502,6 +1567,7 @@ class MainWindow(QMainWindow):
             view.source_model.refresh()
             view._fit_columns()
         self._fill_bus_table()
+        self._update_stale_badge()                 # Network model is part of the solver state
 
     def _apply_labels(self):
         """Column names and units of the case tables and the Buses and Branches tables, from Settings."""
@@ -1573,11 +1639,12 @@ class MainWindow(QMainWindow):
             self.resize(1280, 800)
 
     def closeEvent(self, event):
-        if self.worker is not None:
-            self.worker.wait()     # a run cannot be stopped half way; let it finish
         if not self._may_discard_changes():
             event.ignore()
             return
+        if self.worker is not None:
+            self.worker.stop()     # a study ends at its next progress report; a single run finishes first
+            self.worker.wait()
         self.store.setValue("geometry", self.saveGeometry())
         if self.manual_window is not None:
             self.manual_window.close()         # a window of its own; it would keep the program running

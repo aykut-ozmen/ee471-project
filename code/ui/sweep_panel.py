@@ -16,6 +16,7 @@ from load_sweep import collapse_outlook, ended_by_limit
 from outage_limits import BEYOND, LOAD_CUT, LOAD_LOST, LOW_MARGIN, MIN_MARGIN, NO_SOLUTION
 from ui.n1_panel import KIND_TEXT
 from ui.plots import PlotToolbar, style_axes, style_legend
+from ui.labels import out_of_date
 from ui.table_model import DataFrameModel, DataFrameView
 from ui.theme import C, fixed_width
 
@@ -37,6 +38,9 @@ class SweepPanel(QWidget):
         self.reference = None         # an earlier sweep, drawn dashed next to the new one
         self.outages = None           # outage_limits.OutageLimits
         self.outages_stale = False    # the case was edited after them
+        self.case_edited = False      # ... after the sweep
+        self.sweep_settings_differ = self.outage_settings_differ = False
+        self.headline_text = self.outage_text = ""
         self.can_run = False
         self.progress_kind = "sweep"
 
@@ -255,18 +259,38 @@ class SweepPanel(QWidget):
     def clear(self):
         """No results, for a new case. The reference belongs to the old case, so it goes too."""
         self.result = self.reference = None
-        self.headline.setText("A load sweep raises all the loads together until the power flow has no solution. "
-                              "It gives the PV curves and shows how close the case is to voltage collapse.")
+        self.case_edited = False
+        self._set_headline("A load sweep raises all the loads together until the power flow has no solution. "
+                           "It gives the PV curves and shows how close the case is to voltage collapse.")
         self.show_outages(None)
         self._refresh()
 
     def mark_stale(self):
-        stale = "<b>Out of date:</b> the case was edited after this sweep. "
-        if self.result is not None and "Out of date" not in self.headline.text():
-            self.headline.setText(stale + self.headline.text())
-        if self.outages is not None and "Out of date" not in self.outage_note.text():
-            self.outages_stale = True
-            self.outage_note.setText(stale + self.outage_note.text())
+        """The case was edited after the sweep and the outage study."""
+        self.case_edited = self.result is not None
+        self.outages_stale = self.outages is not None
+        self._show_texts()
+
+    def settings_changed(self, sweep_differs, outages_differ):
+        """The solver settings are (or are again) not the ones of the sweep / of the outage study."""
+        self.sweep_settings_differ, self.outage_settings_differ = sweep_differs, outages_differ
+        self._show_texts()
+
+    def _set_headline(self, text):
+        self.headline_text = text
+        self._show_texts()
+
+    def _set_outage_text(self, text):
+        self.outage_text = text
+        self._show_texts()
+
+    def _show_texts(self):
+        shown = self.result is not None
+        self.headline.setText(out_of_date(shown and self.case_edited, shown and self.sweep_settings_differ)
+                              + self.headline_text)
+        shown = self.outages is not None
+        self.outage_note.setText(out_of_date(shown and self.outages_stale, shown and self.outage_settings_differ, "study")
+                                 + self.outage_text)
 
     def _toggle_reference(self):
         self.reference = None if self.reference is not None else self.result
@@ -277,10 +301,11 @@ class SweepPanel(QWidget):
     def show_result(self, result):
         if not result.points:
             self.result = None
-            self.headline.setText(html.escape(result.messages[-1].text))
+            self._set_headline(html.escape(result.messages[-1].text))
             self._refresh()
             return
         self.result = result
+        self.case_edited = False
         self._headline()
         self._refresh()
 
@@ -310,7 +335,7 @@ class SweepPanel(QWidget):
             which = f" ({html.escape(r.label)})" if r.label else ""
             text += (f"<br>Reference{which}: × {r.scale_max:.3f} ({r.points[-1].p_load_mw:.1f} MW). "
                      f"Change: <b>{s.scale_max - r.scale_max:+.3f}</b> ({last.p_load_mw - r.points[-1].p_load_mw:+.1f} MW).")
-        self.headline.setText(text)
+        self._set_headline(text)
 
     def _refresh(self, keep_buses=False):
         s = self.result
@@ -342,15 +367,16 @@ class SweepPanel(QWidget):
         self.outages = study if study is not None and study.table is not None else None
         self.outages_stale = False
         if study is None:
-            self.outage_note.setText(
+            self._set_outage_text(
                 "Finds the largest load with each line or transformer out of service in turn, using the settings above. "
                 "The smallest of them is the <b>N−1 load limit</b>: up to there the network has a solution after any "
-                f"one of these outages. Planning criteria ask for some margin, e.g. WECC {MIN_MARGIN:.0%} above the "
-                "peak load.")
+                "one of these outages. Planning criteria ask for some margin: WECC asks for a positive reactive "
+                f"power margin at {1 + MIN_MARGIN:.0%} of the forecasted peak load after a single outage, so a "
+                f"solution there is the least needed.")
         elif self.outages is None:
-            self.outage_note.setText(html.escape(study.messages[-1].text))
+            self._set_outage_text(html.escape(study.messages[-1].text))
         else:
-            self.outage_note.setText(self._outage_text(study))
+            self._set_outage_text(self._outage_text(study))
         table = None if self.outages is None else self.outages.table.drop(columns=["above_range"])
         self.outage_model.set_dataframe(table)
         if table is not None and len(table):
@@ -387,6 +413,9 @@ class SweepPanel(QWidget):
                      f"{MIN_MARGIN:.0%} margin.")
         else:
             text += f"<br>Every {'other ' if n_lost else ''}outage leaves at least {MIN_MARGIN:.0%} margin."
+        if base.start != 1:
+            text += (f"<br>The margins (and \"Load must be cut\") are measured from loads × {base.start:g}, where "
+                     f"the sweep starts, taken as the peak load.")
         return text + lost
 
     def _outage_background(self, row, column):
@@ -574,9 +603,11 @@ class SweepPanel(QWidget):
         ax_s.set_ylim(bottom=0)
 
         # The estimate, coloured by what it is based on. Estimates far off the scale are left out.
+        # They are not the same thing: while reserve is left, the estimate is where the reserve runs
+        # out, which comes before the nose; after that, it is the nose itself.
         far = x[0] + 4 * (s.scale_max - x[0])
         outlook["expected"] = outlook["expected"].where(outlook["expected"] < far)
-        for basis, colour, text in [("reserve", C.SERIES[0], "from the Q reserve"), ("sigma", C.SERIES[1], "from σmin²")]:
+        for basis, colour, text in [("reserve", C.SERIES[0], "Q reserve used up at"), ("sigma", C.SERIES[1], "nose (from σmin²) at")]:
             rows = outlook[outlook["basis"] == basis]
             if len(rows):
                 ax_e.plot(rows["scale"], rows["expected"], "o", ms=4, color=colour, label=text)
@@ -584,7 +615,7 @@ class SweepPanel(QWidget):
         ax_e.plot([x[0], x[-1]], [x[0], x[-1]], "-", lw=0.9, color=C.PLOT_LIMIT, alpha=0.6, label="present load")
         if np.isfinite(s.scale_failed):
             ax_e.axhline(s.scale_max, color=C.BAD, lw=1.2, label=f"found: × {s.scale_max:.3f}")
-        ax_e.set_ylabel("Collapse\nexpected at ×")
+        ax_e.set_ylabel("Estimated\nloads ×")
         ax_e.set_xlabel("Loads ×")
         for ax in (ax_q, ax_s, ax_e):
             self._mark_limits(ax, label=False)

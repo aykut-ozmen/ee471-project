@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QProgressBar, QPu
 
 from contingency import CUT_OFF, NO_SOLUTION, OK, PROBLEMS
 from engine import plural
+from ui.labels import out_of_date
 from ui.table_model import DataFrameModel, DataFrameView
 from ui.theme import C
 
@@ -135,22 +136,38 @@ class N1Panel(QWidget):
 
     def clear(self):
         self.result = None
-        self.headline.setText("An N−1 sweep takes every element out of service in turn and solves the case again. "
-                              "It shows which outages the network can't handle, and why.")
+        self.case_edited = self.settings_differ = False
+        self._set_headline("An N−1 sweep takes every element out of service in turn and solves the case again. "
+                           "It shows which outages the network can't handle, and why.")
         self._fill_table()
 
     def mark_stale(self):
         """The case was edited after the sweep."""
-        if self.result is not None and "Out of date" not in self.headline.text():
-            self.headline.setText("<b>Out of date:</b> the case was edited after this sweep. " + self.headline.text())
+        self.case_edited = self.result is not None
+        self._show_headline()
+
+    def settings_changed(self, differ):
+        """The solver settings are (or are again) not the ones of the sweep."""
+        self.settings_differ = differ
+        self._show_headline()
+
+    def _set_headline(self, text):
+        self.headline_text = text
+        self._show_headline()
+
+    def _show_headline(self):
+        shown = self.result is not None
+        self.headline.setText(out_of_date(shown and self.case_edited, shown and self.settings_differ)
+                              + self.headline_text)
 
     # ------------------------------------------------------------------ results
     def show_result(self, result):
         if result.table is None:                  # the base case did not solve
             self.clear()
-            self.headline.setText(html.escape(result.messages[-1].text))
+            self._set_headline(html.escape(result.messages[-1].text))
             return
         self.result = result
+        self.case_edited = False
         count = result.table["result"].value_counts()
         stopped = f" Stopped after {len(result.table)} of {result.n_outages}." if len(result.table) < result.n_outages else ""
         base = result.base
@@ -160,7 +177,7 @@ class N1Panel(QWidget):
         else:
             verdict = (f"{count.get(NO_SOLUTION, 0)} without a solution, {count.get(CUT_OFF, 0)} cut part of the "
                        f"network off, {count.get(PROBLEMS, 0)} with new problems, {count.get(OK, 0)} OK.")
-        self.headline.setText(
+        self._set_headline(
             f"<b>{plural(len(result.table), 'outage')} in {result.time_s:.1f} s:</b> {verdict}{stopped}<br>"
             f"The base case already has {plural(over + under, 'voltage violation')} and "
             f"{plural(base.count_overloads(), 'overloaded branch')}. \"New\" means not in the base case.")

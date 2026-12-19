@@ -255,12 +255,22 @@ class ActionPanel(QWidget):
                 f"a generator or external grid holds {'its' if len(held) == 1 else 'their'} voltage, so change "
                 f"the set-point (vm_pu) there instead.")
 
-    def find_amount(self, tables, settings):
-        """Replace the straight-line estimate by the amount that really reaches the limit."""
+    def amount_job(self, tables, settings):
+        """Finding the amount that really reaches the limit, to run in the background (up to 25 power
+        flows): returns job(progress) and show(amount), which puts its answer on the page."""
         bus, unit = self.bus_combo.currentText(), self.unit_label.text()
         tolerance = 1e-5 if self.y_unit == "pu" else 0.01
-        amount = amount_to_reach(tables, settings, self.result, bus, self._quantity(), self.measure, self.limit,
-                                 self.amount_spin.value(), tolerance)
+        args = (tables, settings, self.result, bus, self._quantity(), self.measure, self.limit,
+                self.amount_spin.value(), tolerance)
+        return (lambda progress: amount_to_reach(*args)), (lambda amount: self.show_amount(amount, bus, unit))
+
+    def find_amount(self, tables, settings):
+        """Replace the straight-line estimate by the amount that really reaches the limit (in the foreground)."""
+        job, show = self.amount_job(tables, settings)
+        show(job(None))
+
+    def show_amount(self, amount, bus, unit):
+        """Show the amount that amount_job found, or that there is none."""
         if amount is None or abs(amount) > self.amount_spin.maximum():
             self.advice.setText(f"No amount at {bus} reaches the limit: the effect gets weaker the more is injected there. "
                                 f"Try another bus, or {'P instead of Q' if unit == 'MVAr' else 'Q instead of P'}.")

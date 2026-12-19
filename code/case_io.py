@@ -53,13 +53,31 @@ def load_case(path):
     """
     path = Path(path)
     if path.suffix.lower() in EXCEL_SUFFIXES:
-        return load_excel(path)
-    with open(path, encoding="utf-8") as f:
+        return fill_empty_tables(load_excel(path))
+    with open(path, encoding="utf-8-sig") as f:    # -sig: also a file that starts with a byte-order mark
         data = json.load(f)
 
     tables = {}
     for name, columns in data.items():
         tables[name] = pd.DataFrame(columns)
+    return fill_empty_tables(tables)
+
+
+def empty_table(name):
+    """A table of the format with no rows, its columns of the right kind (numbers, text, true/false)."""
+    fields = TABLE_FIELDS[name]
+    kind = {bool: bool, str: object, int: "int64", float: float}
+    return pd.DataFrame({column: pd.Series(dtype=kind[type(default)]) for column, default in fields.items()})
+
+
+def fill_empty_tables(tables):
+    """A case without loads, shunts, ... may leave out that table or give it no columns. Only Network
+    and Node can't be left out (checks.missing_parts says so); the others become empty tables."""
+    for name in TABLE_FIELDS:
+        if name in ("Network", "Node"):
+            continue
+        if name not in tables or (len(tables[name]) == 0 and not set(TABLE_FIELDS[name]) <= set(tables[name].columns)):
+            tables[name] = empty_table(name)
     return tables
 
 

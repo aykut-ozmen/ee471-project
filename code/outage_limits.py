@@ -33,13 +33,14 @@ from checks import name_list
 from contingency import n_groups, outage_case, outages_of
 from engine import Message, plural, run_power_flow
 from load_sweep import RESOLUTION, grid, run_sweep
-from network import start_angles
+from network import branch_ends, start_angles
 from solver import ZERO_VOLTAGE, newton_raphson, newton_raphson_q_limits
 from stability import lower_branch, on_lower_branch
 from topology import is_on
 
-# WECC's planning criterion (TPL-001-WECC-CRT-4, WR3.3) asks that a load area still has a solution
-# at 105 % of its peak load after any single outage (P1 events).
+# WECC's planning criterion TPL-001-WECC-CRT-4 (WR3, part 3.3) asks for a positive reactive power
+# margin at 105 % of the forecasted peak load for P0–P1 events (no outage, or one). A solution at
+# 105 % is the least that this needs, so that is what is checked here.
 MIN_MARGIN = 0.05
 LOAD_CUT, LOW_MARGIN, OK = "Load must be cut", "Margin under 5 %", "OK"
 NO_SOLUTION = "No solution"              # not even without any load
@@ -138,7 +139,7 @@ class QuickOutage:
             vm[net.on] = np.abs(V)
             point = Point(vm, [self.names[net.on[a]] for a, limit in enumerate(limits) if limit], p_load)
             if (converged and np.abs(V).min() > ZERO_VOLTAGE
-                    and not lower_branch(self.Ybus, types, np.abs(V), np.angle(V))):
+                    and not lower_branch(self.Ybus, types, np.abs(V), np.angle(V), net.V_ang0)):
                 return True, (np.abs(V), np.angle(V), list(limits)), point
             failed = failed or point
         return False, None, failed
@@ -259,7 +260,7 @@ def run_outage_limits(tables, settings, start=1.0, stop=3.0, step=0.1, scale_gen
         element = tables[table].iloc[row]
         branch = branch_at.get((table, row))
         if branch is not None:
-            buses = (first.bus_names[branch.i], first.bus_names[branch.j])
+            buses = branch_ends(table, element)          # also right for a branch open at one end
             whole = n_groups([br for br in net.branches if br is not branch], len(net.idx)) == groups
         else:
             buses, whole = (element["node"], ""), False

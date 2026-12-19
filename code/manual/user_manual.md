@@ -48,7 +48,7 @@ Networks split into islands, with several slack buses, or with buses out of serv
 2. **Newton–Raphson Solver:** tolerance, iterations, voltage limits, load scale and options, and **Run power flow (F5)**.
 3. **Pages:** Results, N−1 sweep, Load sweep and Compare.
 4. **Messages:** every information, warning and error, newest at the bottom.
-5. **Status line:** CONVERGED (green) or NOT CONVERGED (red), iterations, max mismatch and time; a red alarm with the number of voltage violations and overloads; OUT OF DATE (orange) when the results no longer match the case or the settings.
+5. **Status line:** CONVERGED (green), CONVERGED · Q LIMITS UNSETTLED (amber) or NOT CONVERGED (red), iterations, max mismatch and time; a red alarm with the number of voltage violations and overloads; OUT OF DATE (orange) when the results no longer match the case or the settings.
 6. **Top bar:** File, **Settings** and **User's Manual**.
 
 The splitters between the parts can be dragged.
@@ -114,7 +114,7 @@ Use the disk icon above any plot: PNG, PDF or SVG at 200 dpi. Saved plots are al
 
 ### 4.1 Opening a case
 
-**File → Open case** (Ctrl+O) reads a case in the course's format, as a JSON file or an Excel workbook (`.xlsx`, one sheet per table, with the same names and columns). A file can also be dropped on the window. Blank rows and columns in a workbook are ignored, and 1/0 is read as true/false.
+**File → Open case** (Ctrl+O) reads a case in the course's format, as a JSON file or an Excel workbook (`.xlsx`, one sheet per table, with the same names and columns). A file can also be dropped on the window. Blank rows and columns in a workbook are ignored, and 1/0 is read as true/false. A JSON file saved with a byte-order mark opens too. Only Network and Node must be in a case: a missing element table (e.g. no Shunt), or one given as `{}`, is read as an empty table.
 
 Every case is checked when it is opened and before each run. Errors (e.g. a line to a bus that doesn't exist) stop the run and are listed in Messages; warnings (e.g. an unusual set-point) don't.
 
@@ -165,11 +165,13 @@ If Windows says the file is in use, close it in Excel and save again.
 
 - **Add…** (under the tables) opens a dialog with every column. The values start from the selected row, or from typical defaults. A new line or transformer starts between two different buses; the rated voltages of a new shunt or transformer follow the buses chosen.
 - **Delete** (or the Delete key) removes the selected elements after asking. Deleting a bus deletes everything connected to it, and the question lists it all.
+- **Names** must be different within a table (results, Compare and Costs find elements by name): typing a name that is already used is refused, with a message.
 
 ### 5.3 In service
 
 - Untick **In Service** to leave an element out. A line's box works like a circuit breaker.
-- A bus out of service de-energises everything connected to it. The elements keep their own boxes, so they come back with the bus.
+- A bus out of service takes its loads, generators, shunts and transformers out with it. They keep their own boxes, so they come back with the bus.
+- Its **lines** stay in service by default, open at that end: a line open at one end still draws its charging current from the other end, as in the reference results. **Settings → Network model** can take them out with the bus instead (14.6). Messages lists the lines and transformers affected.
 - A part of the network that loses its connection to every source is de-energised, with a warning that gives the load not supplied.
 
 ### 5.4 Bus types
@@ -177,7 +179,7 @@ If Windows says the file is in use, close it in Excel and save again.
 The tables list physical elements; the type of each bus follows from them in every run:
 
 - a bus with **Bus Type Override** set to `slack`, `pv` or `pq` gets that type
-- otherwise, the first external grid in each island is the slack (unless another bus of the island was set to slack)
+- otherwise, the first external grid in each island is the slack (unless another bus of the island was set to slack); with **Every external grid is a slack** ticked, every external grid is
 - any other bus with an external grid is PQ, with the grid's Active and Reactive Power
 - a bus with a generator in service is PV
 - all other buses are PQ
@@ -301,7 +303,7 @@ In the IEEE cases every line is 1 km long, so the per-km values are those of the
 | Min. Tap Position | `min_tap` | – | Lowest tap position. |
 | Max. Tap Position | `max_tap` | – | Highest tap position. |
 | Step Size (Voltage) | `tap_step_percent` | % | Voltage change per tap step. |
-| Step Size (Angle) | `tap_step_degree` | deg | Phase angle change per tap step. |
+| Step Size (Angle) | `tap_step_degree` | deg | Angle of each tap step's voltage: 0 (in phase) in the course's formula and in all the provided cases. A nonzero value also turns the transformer a little at a tap position other than neutral (14.3), with a warning. |
 | Tap Changer Type | `tap_changer_type` | – | Tap changer type ("ratio"). |
 | In Service | `in_service` | – | Unticked: the element is left out of the analysis. |
 | Name | `name` | – | Name of the element; different from the others in the table. |
@@ -321,6 +323,7 @@ The box at the top right. Every run uses what it shows; a change after a run tur
 | Generator P × | Multiplies P of every generator. Follows Loads × while *same as loads* is ticked; otherwise the slack supplies the difference. |
 | Enforce generator Q limits | Keeps the generators within Min. Q and Max. Q (a PV bus at a limit becomes PQ). Off by default, as in the reference results. The slack is never limited. |
 | Pick a slack automatically | An island with a generator but no slack gets its largest generator as the slack, instead of not being solved. |
+| Every external grid is a slack | By default only the first external grid of an island is its slack; the others inject their Active and Reactive Power (PQ). Ticked, every external grid is a slack, each holding its own \|V\| and angle. |
 
 ## 7 Running a power flow
 
@@ -329,6 +332,7 @@ Press **Run power flow** or **F5** (also Ctrl+R) from anywhere in the window. Th
 After the run:
 
 - **CONVERGED** (green) or **NOT CONVERGED** / **NOT SOLVED** (red), with iterations, max mismatch and time
+- **CONVERGED · Q LIMITS UNSETTLED** (amber), with Q limits on: the equations are solved, but buses kept switching between PV and PQ, so some generator is still outside its Q limit. It is not a valid operating point; the Summary tile and the report say so too.
 - a red alarm with the number of voltage violations and overloads, if there are any
 - every message of the run in Messages; errors also open a window
 - the Results page filled in
@@ -341,7 +345,7 @@ Tiles with the main numbers:
 
 | Tile | Meaning |
 |---|---|
-| Status | Converged, Not converged or Not solved. |
+| Status | Converged (green), Converged, Q limits unsettled (amber, see 7), Not converged or Not solved. |
 | Iterations | Newton–Raphson iterations; with Q limits, of all the solves together, and how many solves. |
 | Max mismatch | Largest P or Q mismatch at the end, p.u. |
 | Total P / Q losses | Sum of the losses of all lines and transformers. |
@@ -383,7 +387,7 @@ Shows at which buses a little more Q (or P) helps most for a goal, from the sens
 
 *with Q* means a capacitor or reactor; *with P* means new generation or less load. Blue bars help, red ones make it worse. The text under the plot says how much it takes by a straight line.
 
-- **Find exact amount** finds the amount that just reaches the limit with real power flows, not a straight line.
+- **Find exact amount** finds the amount that just reaches the limit with real power flows, not a straight line. It runs in the background (RUNNING… in the status line), as does **Test it**.
 - **Test it** solves a copy of the case with the amount typed in **Try** at the chosen bus, and shows "Before" and the tested version on the Compare page. The open case doesn't change.
 
 Buses whose voltage a generator or external grid holds are not in the list, because an injection there doesn't move it; if one of them is outside its limits, the text says to change its set-point instead.
@@ -396,7 +400,7 @@ A heatmap of how one quantity at each bus (rows) changes when another bus (colum
 - **∂\|V\|/∂P:** voltage per MW
 - **∂θ/∂P:** angle per MW (degrees per MW)
 
-Blue means it goes up, red down. Hover over a cell to read it. **Group buses that move together** orders the buses by electrical distance, so areas show up as blocks on the diagonal. **Relative** shows each column as a percentage of its strongest effect, to see how far a bus's influence reaches. **Copy as table** copies the matrix for Excel.
+Blue means it goes up, red down. Hover over a cell to read it. **Group buses that move together** orders the buses by electrical distance, so areas show up as blocks on the diagonal. **Relative** shows each column as a percentage of its strongest effect, to see how far a bus's influence reaches. **Copy as table** copies the matrix for Excel. In a case of more than 1500 buses the matrix (dense: n² numbers) is worked out only when **Work it out** is pressed.
 
 ### 8.7 Convergence tab
 
@@ -413,7 +417,9 @@ Takes every line, transformer (and generator, if ticked) out in turn and solves 
 | New problems | Voltage violations or overloads that the base case doesn't have. |
 | OK | Nothing new outside its limits. |
 
-The worst outages come first. **Show only outages with problems** hides the OK ones. Select an outage to read, below the table, which buses and branches go outside their limits. **Compare with base case** puts it on the Compare page. **Save table…** saves the table.
+The worst outages come first. **Show only outages with problems** hides the OK ones. Select an outage to read, below the table, which buses and branches go outside their limits. **Compare with base case** puts it on the Compare page (it runs in the background). **Save table…** saves the table.
+
+The headline starts with **Out of date** when the case was edited after the sweep, or when the solver settings differ from the ones it was run with (the note goes away if they are put back). The Load sweep page does the same for the settings it uses (not Loads × or Q limits, which it sets itself).
 
 ## 10 Load sweep
 
@@ -433,7 +439,7 @@ Three indicators against the load scale:
 
 - **Q reserve (MVAr):** Σ(Max. Q − Q) of the generators that hold a voltage.
 - **σmin:** the smallest singular value of the Jacobian; it reaches zero at the nose of the PV curve.
-- **Collapse expected at ×:** where the collapse would come, from straight lines through the last two points of the reserve and of σmin² (14.11). The red line is the largest load found.
+- **Estimated loads ×:** at each point, from straight lines through the last two points (14.11): while reserve is left, where the **Q reserve is used up** (blue); after that, where the **nose** is, from σmin² (orange). They are not the same: the reserve runs out before the nose, so the blue estimate comes early (Experiment 3 Task 2: 2.445 at loads × 2.3, nose at 2.853). The red line is the largest load found.
 
 ### 10.3 Table
 
@@ -446,13 +452,13 @@ The load sweep without any outage, then with each line, transformer (or generato
 | Result | Meaning |
 |---|---|
 | Load must be cut | No solution even at the first load scale (red bar, to the left). |
-| Margin under 5 % | Solved at the first scale but less than 5 % above it (orange). WECC TPL-001-WECC-CRT-4 WR3.3 asks for a solution at 105 % of peak load after a single outage. |
+| Margin under 5 % | Solved at the first scale but less than 5 % above it (orange). WECC's criterion TPL-001-WECC-CRT-4 (WR3, part 3.3) asks for a positive reactive power margin at 105 % of the forecasted peak load for P0–P1 events; a solution at 105 % is the least that needs. |
 | OK | At least 5 % margin. |
 | Beyond the range | Still solved at the end of the sweep range; raise **to** to find its limit. |
 | Load cut off | The outage cuts off buses with load at any load level; left out of the limit and the bars. |
 | No solution | No solution even without load. |
 
-The bars show the worst outages, each from the first load scale, so their length is the margin. The table lists every outage with its largest load (× and MW), the change from no outage, the lowest \|V\| there, the generators that reach a Q limit just past it and the buses cut off. **Sweep this outage** (or a double-click) runs the full sweep with that element out and shows its PV curves, with the curves without any outage dashed.
+The bars show the worst outages, each from the first load scale, so their length is the margin. The margins, and *Load must be cut*, are measured from the first load scale of the sweep (**from**), taken as the peak load; the summary says so when it isn't 1. The table lists every outage with its largest load (× and MW), the change from no outage, the lowest \|V\| there, the generators that reach a Q limit just past it and the buses cut off. **Sweep this outage** (or a double-click) runs the full sweep with that element out and shows its PV curves, with the curves without any outage dashed.
 
 Time on the development PC (with Q limits where they have a solution): about 3 s for IEEE 30, 30 s for IEEE 118 and 2 minutes for IEEE 300 (without Q limits). **Stop** keeps what is done so far.
 
@@ -502,14 +508,15 @@ Loss factor: average losses over the year ÷ the losses of the solved case. 1 if
 |---|---|
 | View | **Mode:** light or dark (also Ctrl+D at any time). **Window font size:** Small, Medium, Large, Extra large. |
 | Units | **Case data:** kV or V, MW or kW, MVAr or kVAr, MVA or kVA, kA or A. Values are shown and typed in these units in the tables and the Add dialog. **Power flow results:** p.u. or kV, MW or kW, MVAr or kVAr in the Buses and Branches tables. Files are always saved in the course's units. |
-| Number format | **Decimal places** in the tables, or Auto (a suitable number for each column). Very small numbers shown as 1.2e-07 keep that form. |
+| Number format | **Decimal places** in the tables, or Auto (a suitable number for each column). Columns shown as 1.2e-07 keep that form, and in the case data a value too small for that many decimals gets an exponent too (r = 1.4e-05 Ω/km), so that it doesn't look like zero. |
+| Network model | What a bus out of service does to its **lines**: they stay in service, open at that end (default, as in the reference results), or go out of service with it. A change makes the results out of date. |
 | New case | **Base power (apparent) (MVA)** and **Frequency** (50 or 60 Hz) that File → New case starts with. |
 
 Saved plots and reports are always light, whatever the mode.
 
 ## 13 Messages
 
-Every message has a level: **info** (blue), **warning** (orange: the run went on, but look at it) or **error** (red: the run stopped, or a value was refused; a window also opens). Right-click the list to copy a message or clear the list.
+Every message has a level, shown by its icon: **info** (blue icon, normal text), **warning** (orange: the run went on, but look at it) or **error** (red: the run stopped, or a value was refused; a window also opens). Right-click the list to copy a message or clear the list.
 
 | Message (beginning) | Meaning | What to do |
 |---|---|---|
@@ -517,13 +524,17 @@ Every message has a level: **info** (blue), **warning** (orange: the run went on
 | Newton-Raphson did not converge in … iterations: the max mismatch went down … | It was getting there. | Raise Max iterations, or loosen the tolerance. |
 | Newton-Raphson diverged after … | The mismatch grew; the case may have no solution. | Check recent edits, lower Loads ×, check set-points and impedances (chapter 15). The message names the bus with the largest mismatch. |
 | No part of the network has a slack bus | Nothing can be solved. | Add an external grid, or set a bus's Bus Type Override to slack. |
-| No slack in the island of … | An island with generators but no slack is not solved. | Set a slack there, or tick Pick a slack automatically. |
+| Island without a slack, not solved: … | An island with generators but no slack is not solved. | Set a slack there, or tick Pick a slack automatically. |
+| No slack in the island of …: … was picked automatically | With Pick a slack automatically, the largest generator became the slack. | Information. |
+| Lines open at a bus out of service … | Lines to a bus out of service stay in service, open at that end (Settings → Network model). | Information. |
+| tap_step_degree is not zero, which the course's formula doesn't allow for … | Each tap step's voltage is taken at that angle (14.3). | Set it to 0 for the course's formula; a fixed phase shift goes in Phase Shift. |
+| … already exists in this table | A name typed in a table is used by another element. | Choose another name. |
 | The network is split into … islands | Several parts are solved together. | Normal after outages; check it is intended. |
 | Island without a source, de-energised | Buses cut off from every source. | Load there is not supplied. |
 | … can't hold the voltage set-point because of a Q limit | With Q limits, these PV buses became PQ at a limit. | Normal under heavy load; more reactive support is needed there. |
 | The Q limits did not settle | Buses kept switching between PV and PQ. | There may be no operating point with these limits and this load. |
 | The slack is outside its Q limits | The slack has to balance the network, so it isn't limited. | Information. |
-| This solution is probably not the normal operating point | \|V\| below 0.5 p.u., more than 90° across a branch, or the lower part of the PV curve. | Check the data and the load level. |
+| This solution is probably not the normal operating point | \|V\| below 0.5 p.u., more than 90° across a branch, or the lower part of the PV curve (det J has the other sign than at the flat start). | Check the data and the load level. |
 | … loaded above 100% | Overloaded branches. | See the Branches tab. |
 | Overvoltage / Undervoltage at … | Buses outside their limits. | See the Buses tab and Where to act. |
 | The Jacobian is singular at the starting voltages | Newton–Raphson can't start. | Check line and transformer impedances (zero or huge). |
@@ -576,12 +587,14 @@ z_series = (z_a² + 2·z_a·z_m) / z_m,   y_shunt = 1 / (z_a + 2·z_m)
 An ideal t:1 transformer on the HV side holds the off-nominal ratio, the tap and the phase shift:
 
 ```
-n = 1 + (tap_pos − tap_neutral) · tap_step_percent / 100   (tap side)
-φ = shift_degree + (tap_pos − tap_neutral) · tap_step_degree
-t = (V_r,HV / V_base,HV) / (V_r,LV / V_base,LV) · e^(jφ)
+n = 1 + (tap_pos − tap_neutral) · tap_step_percent / 100 · e^(jθ)   (tap side; θ = tap_step_degree)
+V_r = V_n · n on the tap side
+t = (V_r,HV / V_base,HV) / (V_r,LV / V_base,LV) · e^(j·shift_degree)
 y = 1/z_series
 Y_HH = (y + y_shunt)/|t|²,  Y_HL = −y/t*,  Y_LH = −y/t,  Y_LL = y + y_shunt
 ```
+
+With θ = 0, as in all the provided cases, this is the data format's formula. A nonzero θ (Step Size (Angle)) makes n complex, as in pandapower's data model, which the format follows: each tap step adds a voltage at angle θ, so the tap changes the angle of t a little as well as its magnitude.
 
 ### 14.4 Shunts
 
@@ -596,6 +609,15 @@ Each branch adds four stamps (Y_ii, Y_ij, Y_ji, Y_jj); stamps on the same positi
 ### 14.6 Islands and bus types
 
 The buses are grouped by the lines and transformers in service (connected components). Every island with a slack is solved; all of them in one Newton–Raphson run, because the Jacobian is block diagonal. Bus types follow 5.4.
+
+A **line open at one end** (its other bus out of service, with Settings → Network model at its default) carries no current into the open end, so with bus i live:
+
+```
+I_j = Y_ji·V_i + Y_jj·V_j = 0   →   V_j = −Y_ji·V_i / Y_jj
+I_i = (Y_ii − Y_ij·Y_ji / Y_jj) · V_i
+```
+
+Seen from bus i the line is a shunt Y_ii − Y_ij·Y_ji/Y_jj (its charging), added to Y_ii. A transformer goes out with either of its buses.
 
 ### 14.7 Newton–Raphson
 
@@ -634,6 +656,7 @@ and on the diagonal
 then θ ← θ + Δθ and |V| ← |V| + Δ|V|. It stops when the largest |ΔP| or |ΔQ| is below the tolerance (p.u.).
 
 - **Start:** |V| = 1 at PQ buses and the set-point at PV and slack buses; every angle starts at its slack's angle minus the phase shifts of the transformers on the way.
+- **Which solution:** the equations have more than one. det J keeps its sign along the upper part of the PV curve and changes it at the nose, where J is singular. The sign is usually positive at the start, but a line with a strongly negative reactance (series capacitor) makes it negative already without load. So a solution counts as the lower part of the curve when det J has the other sign than J at the flat start (same bus types).
 - **Sparse:** J has the pattern of Ybus. Where each value goes is worked out once per solve; each iteration computes the values and solves with a sparse LU factorisation. It is the exact Jacobian in every iteration.
 - **Stopping as diverged:** when the mismatch grows past 10⁴ times its start, or J becomes singular after the first iteration.
 
@@ -658,9 +681,9 @@ When an outage leaves every bus connected, the bus types and injections stay the
 
 ### 14.11 Load sweep and closeness to collapse
 
-- Loads (P and Q) and, with Generators too, generator P are multiplied by the scale λ. Each step starts from the solution before it. After the first failure the interval to the last solution is halved until it is below 0.001. A point counts only if the Q limits settled and it is on the upper part of the PV curve (det J > 0).
+- Loads (P and Q) and, with Generators too, generator P are multiplied by the scale λ. Each step starts from the solution before it. After the first failure the interval to the last solution is halved until it is below 0.001. A point counts only if the Q limits settled and it is on the upper part of the PV curve (det J with the same sign as at the flat start, 14.7).
 - **σmin:** the smallest singular value of J, found from the LU factors (the largest eigenvalue of J⁻¹J⁻ᵀ). The largest |V| entries of its right singular vector are the critical buses.
-- **Expected collapse:** straight lines through the last two points of the Q reserve and of σmin², extended to zero. While there is reserve left, the first of the two counts; after that, σmin². If σmin is still far from zero at the last point, the curve ended where a generator reached its Q limit (a limit-induced bifurcation).
+- **Estimates:** straight lines through the last two points of the Q reserve and of σmin², extended to zero. While there is reserve left, the first of the two counts: it is where the reserve is used up, before the nose. After that, σmin² counts: the nose. If σmin is still far from zero at the last point, the curve ended where a generator reached its Q limit (a limit-induced bifurcation).
 - **Under each outage:** each outage is first tried at the highest step the sweep without outages reached, from that sweep's solution there; if it solves, the steps below are skipped. Outages that keep every bus connected run directly on Ybus without the branch's stamps, with injections that change linearly with λ.
 
 ### 14.12 Sensitivities

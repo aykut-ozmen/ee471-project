@@ -63,7 +63,7 @@ def report_html(result, settings, plot_png=None, note=""):
     """
     over, under = result.count_violations()
     if result.converged:
-        status = "Converged"
+        status = "Converged" if result.q_settled else "Converged, but the Q limits did not settle"
     else:
         status = "Not converged" if result.mismatch_history else "Not solved"
     if settings.manual_vmin_pu is not None:

@@ -152,6 +152,11 @@ def check_table(table, df, base_kv):
              "tap_pos is outside min_tap–max_tap.")
         n_tap = 1 + (tap - number("tap_neutral")) * number("tap_step_percent") / 100
         flag(n_tap <= 0, "error", "the tap position gives a zero or negative turns ratio.")
+        # The course's formula has no tap_step_degree; network.py reads it as pandapower does.
+        flag((number("tap_step_degree") != 0) & (tap != number("tap_neutral")) & (number("tap_step_percent") != 0),
+             "warning", "tap_step_degree is not zero, which the course's formula doesn't allow for. It is "
+             "taken as the angle of each tap step's voltage, so the tap also turns the transformer a little "
+             "(as in pandapower's data model, which the format follows).")
         for rated, bus in [("vn_hv_kv", "hv_node"), ("vn_lv_kv", "lv_node")]:
             ratio = number(rated) / np.array([base_kv.get(b, np.nan) for b in column_of[bus]], dtype=float)
             flag((ratio < 0.7) | (ratio > 1.3), "warning",
@@ -215,8 +220,9 @@ def check_case(tables):
                 setpoints.setdefault(bus, set()).add(vm)
     for bus, values in setpoints.items():
         if len(values) > 1:
-            problems.append(("warning", f"The sources at {bus} have different voltage set-points. "
-                                        f"The last one in the case is used."))
+            problems.append(("warning", f"The sources at {bus} have different voltage set-points. Only one can "
+                                        f"be held: an external grid's if there is one, otherwise the last "
+                                        f"generator's in the case."))
     return problems
 
 

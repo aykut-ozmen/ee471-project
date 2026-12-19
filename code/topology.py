@@ -81,12 +81,13 @@ def bus_type_overrides(tables, idx):
     return override
 
 
-def assign_bus_types(tables, idx, islands, auto_slack=False):
+def assign_bus_types(tables, idx, islands, auto_slack=False, all_grids_slack=False):
     """Type of every bus for this run. Also fills in the status of each island.
 
     In each island:
     1. A bus with an override gets that type.
-    2. If no bus was set to slack, the first external grid (that has no override) is the slack.
+    2. If no bus was set to slack, the first external grid (that has no override) is the slack;
+       with all_grids_slack, every external grid (that has no override) is.
     3. Any other bus with an external grid is PQ.
     4. A bus with a generator is PV, and every other bus is PQ.
     5. An island left without a slack is not solved: its buses are "off". With auto_slack,
@@ -114,12 +115,12 @@ def assign_bus_types(tables, idx, islands, auto_slack=False):
         # External grids in the order of the table, not of the buses.
         here = set(island.buses)
         free_grids = [k for k in grids if k in here and override[k] == "auto"]
-        grid_slack = None if has_slack_override or not free_grids else free_grids[0]
+        grid_slacks = set() if has_slack_override else set(free_grids if all_grids_slack else free_grids[:1])
 
         for k in island.buses:
             if override[k] != "auto":
                 bus_type[k] = override[k]
-            elif k == grid_slack:
+            elif k in grid_slacks:
                 bus_type[k] = "slack"
             elif k in grids:
                 bus_type[k] = "pq"
@@ -187,8 +188,8 @@ def assign_bus_types(tables, idx, islands, auto_slack=False):
     if out:
         load = load_mw(tables, {names[k] for k in out})
         lost = f" Load not supplied: {load:.1f} MW." if load else ""
-        messages.insert(0, ("info", f"Out of service: {bus_list(names, out)}, with everything "
-                                    f"connected there.{lost}"))
+        messages.insert(0, ("info", f"Out of service: {bus_list(names, out)}, with the loads, generators "
+                                    f"and shunts there.{lost}"))
     return bus_type, messages
 
 
@@ -228,7 +229,8 @@ def grid_not_slack_text(tables, bus, grid_names, bus_type):
     what = (f"injects {p:g} MW and {q:g} MVAr (PQ)" if bus_type == "pq"
             else f"injects {p:g} MW and holds |V| (PV)")
     return (f"{', '.join(grid_names)} at {bus} is not the slack: it {what}. Set its p_mw and q_mvar in "
-            f"the ExternalGrid table, or the type of {bus} in the Node table.")
+            f"the ExternalGrid table, set the type of {bus} in the Node table, or tick \"Every external grid "
+            f"is a slack\".")
 
 
 if __name__ == "__main__":

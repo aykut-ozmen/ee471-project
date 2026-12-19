@@ -43,8 +43,10 @@ def smallest_singular_value(J, lu=None):
 def determinant_sign(lu):
     """+1 or -1: the sign of det(J), from its LU factors.
 
-    Without load it is +1. It can change only where J is singular, at the nose. So -1 means that
-    the solution is on the other side of the nose, on the lower part of the PV curve.
+    Along the upper part of the PV curve it keeps the sign it has without load; it can change only
+    where J is singular, at the nose. Usually that sign is +1, but not always: a line with a
+    strongly negative reactance (a series capacitor) can make it -1 already without load. So the
+    sign is compared with the one at the flat start (reference_sign), not with +1.
     """
     def parity(order):                                   # -1 for an odd number of row exchanges
         sign, seen = 1, np.zeros(len(order), dtype=bool)
@@ -72,21 +74,42 @@ def solution_jacobian(net):
 
 def on_lower_branch(net):
     """True if a solution is on the lower part of the PV curve. net: engine.SolvedNetwork."""
-    return lower_branch(net.Ybus, net.bus_type, net.V_mag, net.V_ang)
+    return lower_branch(net.Ybus, net.bus_type, net.V_mag, net.V_ang, getattr(net, "V_ang0", None))
 
 
-def lower_branch(Ybus, bus_type, V_mag, V_ang):
-    """The same for a solution given by its Ybus, bus types (at the end of the solve) and voltages."""
+def jacobian_sign(Ybus, bus_type, V_mag, V_ang):
+    """Sign of det J at these voltages (+1 or -1), or 0 if J is singular or there is nothing to solve."""
     non_slack = [k for k, t in enumerate(bus_type) if t != "slack"]
     if not non_slack:
-        return False
+        return 0
     pq = [k for k, t in enumerate(bus_type) if t == "pq"]
     P_calc, Q_calc = power_injections(Ybus, V_mag, V_ang)
     J = jacobian_sparse(jacobian_pattern(Ybus, non_slack, pq), V_mag, V_ang, P_calc, Q_calc)
     try:
-        return determinant_sign(splu(J)) < 0
-    except RuntimeError:                                 # "Factor is exactly singular": at the nose
+        return determinant_sign(splu(J))
+    except RuntimeError:                                 # "Factor is exactly singular"
+        return 0
+
+
+def reference_sign(Ybus, bus_type, V_mag, V_ang0=None):
+    """Sign of det J on the upper part of the PV curve, for these bus types: J at the flat start
+    (|V| = 1 at the PQ buses, the set-points elsewhere, the flat-start angles). That is where the
+    curve starts without load, so the sign is the same all along its upper part."""
+    pq = np.array([t == "pq" for t in bus_type])
+    V0 = np.where(pq, 1.0, V_mag)
+    A0 = np.zeros(len(V_mag)) if V_ang0 is None else V_ang0
+    return jacobian_sign(Ybus, bus_type, V0, A0)
+
+
+def lower_branch(Ybus, bus_type, V_mag, V_ang, V_ang0=None):
+    """The same for a solution given by its Ybus, bus types (at the end of the solve) and voltages:
+    det J has the other sign than at the flat start. V_ang0: the flat-start angles, if known
+    (they matter only with phase shifters)."""
+    sign = jacobian_sign(Ybus, bus_type, V_mag, V_ang)
+    if sign == 0:                                        # at the nose itself: not judged
         return False
+    reference = reference_sign(Ybus, bus_type, V_mag, V_ang0)
+    return reference != 0 and sign != reference
 
 
 def voltage_stability(result, shown=5):
@@ -101,13 +124,14 @@ def voltage_stability(result, shown=5):
     except RuntimeError:                                 # "Factor is exactly singular"
         return None
     sigma, vector = smallest_singular_value(J, lu)
+    reference = reference_sign(net.Ybus, net.bus_type, net.V_mag, getattr(net, "V_ang0", None))
 
     weights = np.abs(vector[len(non_slack):])            # the |V| entries
     critical = []
     if len(pq) and weights.max() > 0:
         weights = weights / weights.max()
         critical = [(result.bus_names[net.on[pq[a]]], float(weights[a])) for a in np.argsort(-weights)[:shown]]
-    return Stability(sigma, critical, determinant_sign(lu) > 0)
+    return Stability(sigma, critical, reference == 0 or determinant_sign(lu) == reference)
 
 
 if __name__ == "__main__":

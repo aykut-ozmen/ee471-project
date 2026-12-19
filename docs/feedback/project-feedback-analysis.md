@@ -59,7 +59,7 @@ The raw notes are in [`project-feedback-raw-notes.md`](project-feedback-raw-note
 |---|---|---|---|
 | T1 | Change the slack bus, and make any bus the slack | P1, P3 | **Done** (17 Dec): `bus_type_override` column in the Node table |
 | T2 | Scenario: the network disconnected from the external grid | P1 | **Done** (17 Dec): not solved, with a warning; or the largest generator becomes the slack (checkbox) |
-| T3 | Two or more slacks: allow the run, show a warning, and say which one is the reference (ENTSO-E given as an example) | P1, P2 | **Done** (17 Dec): solved, with a warning that gives the angle each slack holds |
+| T3 | Two or more slacks: allow the run, show a warning, and say which one is the reference (ENTSO-E given as an example) | P1, P2 | **Done** (17 Dec): solved, with a warning that gives the angle each slack holds. Until 19 Dec only with overrides: two external grids gave one slack and a PQ bus. Now the tick box *Every external grid is a slack* makes them all slacks (review M1) |
 | T4 | Detect islands, require a slack in each, and solve disconnected networks with a warning | P1, P2, P3, P6, P7 | **Done** (17 Dec): `topology.py`. Islands with a slack are solved together, the others are reported |
 | T5 | Slack ≠ external grid. Non-slack external grids default to PQ and can be switched to PV or slack (example: for Turkey, Syria acts as PQ and Europe as PV) | P3 | **Done** (17 Dec): one slack per island, other external grids are PQ with `p_mw` and `q_mvar`, and can be set to PV or slack |
 | T6 | Warn about buses left unconnected, and/or take them out of service | P6 | **Done** (17 Dec): de-energised, with a warning that also gives the load not supplied |
@@ -167,6 +167,7 @@ This handles several notes at once. Untick a generator and its bus is PQ on the 
 - **Out of service:** the bus and everything attached to it are de-energised, like a substation going out. The attached elements keep their own in-service flags and are shown as "de-energised" in the results, so ticking the bus back on restores them as they were.
 - **Delete:** ask for confirmation, list the attached elements, then delete them together with the bus.
 - Why: every program de-energises the attached elements. PSS/E refuses to solve with an in-service branch at a disconnected (type 4) bus. PowerFactory shows elements on a dead part of the network as "unsupplied" without switching them out, and SKM leaves the in-service attributes unchanged.
+- **Changed on 19 Dec (independent review, M3):** "every program" was wrong. pandapower, which made the reference `Result_*` tables, keeps a line to a bus out of service in service, open at the dead end, so its charging still loads the live end (IEEE 30 with Bus 7 out: up to 4e-4 pu and 3.9 MVAr different). The program now does the same by default, with Settings → Network model to take such lines out with the bus. Transformers still go out with either bus, as in pandapower. Loads, generators and shunts at the bus are unchanged: de-energised, flags kept.
 
 ### 4.3 Islands
 Find the islands from the in-service branches (`scipy.sparse.csgraph.connected_components`). Then:
@@ -217,6 +218,7 @@ Time the Ybus build, the Jacobian build and the linear solve separately on IEEE3
 **Progress on 18 Dec (morning):** Excel cases (D1, D2) and the largest load under each outage (N−1 load limit) are in. Open recommendations: costs on the Compare page (the demo's investment questions), reserve near the weak area, zones (X1).
 **Review on 18 Dec (09:10, on the user's PC):** every function was used in the window; 6 bugs and 5 confusing points found and fixed (the worst: F5 right after a cell edit ran the old value; outages that cut off load counted as secure). Log: `claude/review-2026-12-18.md` (also in the repo under `docs/`), with what was left for the user to decide.
 **Evening of 18 Dec (from 20:06):** saving results and Ybus for other programs (N5, N6), solver settings changes mark the results out of date, a convergence plot (R6), and a test that every plot saves in light colours from dark mode. From 21:45: names for the case data columns (tags as tooltips), overvoltage/undervoltage filters, NovaSIM-style Settings (font size, units, decimal places, new case), and costs on the Compare page (the demo's investment questions, D5). Log: `claude/evening-session-2026-12-18.md` (also in the repo under `docs/`).
+**19 Dec (independent review):** a review from scratch by another Claude session found 3 major and 11 minor findings and 10 nits. All confirmed findings are fixed: open-ended lines at a bus out of service (M3), the lower-branch test (M2), a tick box for several external-grid slacks (M1), and m1–m11. Log: `claude/review-fixes-2026-12-19.md` (also in the repo under `docs/`).
 
 ### Ideas that aren't in the notes (Claude's, for the final demo; all done on 18 Dec)
 - What-if comparison: solve, change something, solve again, and see the two results side by side.

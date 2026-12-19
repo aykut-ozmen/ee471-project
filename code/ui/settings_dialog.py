@@ -1,5 +1,5 @@
-"""Settings: light or dark mode and font size, units, decimal places, and the base power and frequency of a
-new case. Remembered between sessions (QSettings)."""
+"""Settings: light or dark mode and font size, units, decimal places, the network model, and the base power
+and frequency of a new case. Remembered between sessions (QSettings)."""
 
 from dataclasses import dataclass, field
 
@@ -24,6 +24,7 @@ class Prefs:
     decimals: int = None              # None: each column keeps its own number of decimals
     base_mva: float = 100.0           # for a new case
     f_hz: float = 50.0
+    open_ended_branches: bool = True  # a line at a bus out of service stays connected at its other end
 
     @classmethod
     def load(cls, store):
@@ -39,6 +40,7 @@ class Prefs:
             prefs.result_units[kind] = unit if unit in choices else choices[0]
         decimals = store.value("settings/decimals", "auto")
         prefs.decimals = int(decimals) if str(decimals).isdigit() else None
+        prefs.open_ended_branches = store.value("settings/open_ended_branches", "true") != "false"
         try:
             prefs.base_mva = float(store.value("settings/base_mva", prefs.base_mva))
             f_hz = float(store.value("settings/f_hz", prefs.f_hz))
@@ -57,6 +59,7 @@ class Prefs:
         store.setValue("settings/decimals", "auto" if self.decimals is None else str(self.decimals))
         store.setValue("settings/base_mva", self.base_mva)
         store.setValue("settings/f_hz", self.f_hz)
+        store.setValue("settings/open_ended_branches", "true" if self.open_ended_branches else "false")
 
 
 def choice_row(choices, current, texts=None, vertical=False):
@@ -141,10 +144,29 @@ class SettingsDialog(QDialog):
         self.decimals.setCurrentIndex(0 if prefs.decimals is None else prefs.decimals + 1)
         self.decimals.setMaximumWidth(120)
         self.decimals.setToolTip("Auto: a number of decimals that suits each column (4 for |V|, 2 for MW, ...).\n"
-                                 "A number: that many decimals in every table. Small numbers shown as 1.2e-07 "
-                                 "keep that form.")
+                                 "A number: that many decimals in every table. Columns shown as 1.2e-07 keep "
+                                 "that form, and in the case data a value too small for that many decimals\n"
+                                 "gets an exponent too (r = 1.4e-05 Ω/km), so that it doesn't look like zero.")
         form.addRow("Decimal places", self.decimals)
         self._add_page("Number format", numbers)
+
+        # Network model
+        network = QWidget()
+        form = QFormLayout(network)
+        form.addRow(heading("A bus out of service"))
+        row, self.open_group = choice_row(
+            [True, False], prefs.open_ended_branches,
+            {True: "Its lines stay in service, open at that end", False: "Its lines go out of service with it"},
+            vertical=True)
+        form.addRow("Lines", row)
+        note = QLabel("Open at one end, a line still draws its charging current from the bus at its other end, "
+                      "so it still affects the voltages and the reactive power there. Its loads, generators, "
+                      "shunts and transformers always go out of service with the bus. A change here makes the "
+                      "results out of date.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        form.addRow(note)
+        self._add_page("Network model", network)
 
         # New case
         model = QWidget()
@@ -196,7 +218,8 @@ class SettingsDialog(QDialog):
                      units={kind: chosen(group) for kind, group in self.unit_groups.items()},
                      result_units={kind: chosen(group) for kind, group in self.result_unit_groups.items()},
                      decimals=None if decimals < 0 else decimals,
-                     base_mva=self.base_mva.value(), f_hz=chosen(self.f_group))
+                     base_mva=self.base_mva.value(), f_hz=chosen(self.f_group),
+                     open_ended_branches=bool(chosen(self.open_group)))
 
     def accept(self):
         self.applied.emit(self.prefs())

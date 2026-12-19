@@ -124,7 +124,7 @@ DESCRIPTIONS = {
     "min_tap": "Lowest tap position.",
     "max_tap": "Highest tap position.",
     "tap_step_percent": "Voltage change per tap step.",
-    "tap_step_degree": "Phase angle change per tap step.",
+    "tap_step_degree": "Angle of each tap step's voltage (0: in phase, as in the course's formula). Has an effect only with a nonzero Step Size (Percentage).",
     "tap_changer_type": "Tap changer type (\"ratio\").",
 }
 TABLE_DESCRIPTIONS = {
@@ -175,3 +175,9 @@ def table_columns(table, tags, units=None):
         if scale is not None:
             scales[tag] = scale
     return headers, scales, tips
+
+
+def out_of_date(case_edited, settings_changed, what="sweep"):
+    """The note in front of a study's summary when it no longer matches the case or the settings."""
+    reasons = (["the case was edited"] if case_edited else []) + (["the solver settings changed"] if settings_changed else [])
+    return f"<b>Out of date:</b> {' and '.join(reasons)} after this {what}. " if reasons else ""

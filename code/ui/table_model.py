@@ -131,8 +131,12 @@ class DataFrameModel(QAbstractTableModel):
             value = float(value) * self.scales[column]
         form = self.formats.get(column)
         if DECIMALS is not None and isinstance(value, Real) and not whole:
-            # one number of decimals for every table, but exponents (1.2e-07) and counts stay as they are
-            if form is None:
+            # one number of decimals for every table, but exponents (1.2e-07) and counts stay as they are.
+            # In the case data, a number too small for that many decimals (r = 1.4e-05 Ω/km) gets an
+            # exponent, so that it doesn't look like zero. (In results such a number is rounding noise.)
+            if self.editable is not None and value != 0 and abs(value) < 0.5 * 10.0 ** -DECIMALS:
+                form = f"{{:.{max(DECIMALS - 1, 1)}e}}"
+            elif form is None:
                 form = f"{{:.{DECIMALS}f}}"
             elif not re.search(r"\.0f|e}|g}|d}", form):
                 form = _FIXED.sub(f".{DECIMALS}f", form)
@@ -174,6 +178,14 @@ class DataFrameModel(QAbstractTableModel):
             new = self._parse(column, value)
             if new is None:
                 return False
+            if column == "name" and new != old:
+                # elements are found by name (results, Compare, Costs), so two must not share one
+                if new == "":
+                    self.edit_rejected.emit("name: a name can't be empty.")
+                    return False
+                if new in set(self._df["name"].drop(self._df.index[row])):
+                    self.edit_rejected.emit(f"name: '{new}' already exists in this table. Names must be different.")
+                    return False
         else:
             return False
 
@@ -356,6 +368,9 @@ class DataFrameView(QTableView):
             self.setItemDelegate(ChoiceDelegate(self))
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.horizontalHeader().setStretchLastSection(stretch_last)
+        # Column widths from the first 200 rows (Qt's default is 1000): quicker for a large case
+        self.horizontalHeader().setResizeContentsPrecision(200)
+        self.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         self.fit_rows()
         model.modelReset.connect(self._fit_columns)
 

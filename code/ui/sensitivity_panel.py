@@ -4,8 +4,10 @@ import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.figure import Figure
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+                               QWidget)
 
 from sensitivity import closeness_order, sensitivities_of
 from ui.plots import PlotToolbar, label_buses, style_axes
@@ -20,6 +22,8 @@ def heat_colours():
 
 
 # text in the box, attributes of Sensitivities (matrix, row names, column names), unit, what is injected
+LARGE_CASE = 1500         # buses: above this the dense matrix is worked out only when asked for
+
 VIEWS = [
     ("∂|V|/∂Q: voltage per MVAr", "dv_dq", "pq_names", "pq_names", "10⁻³ pu per MVAr", 1e3, "Q", "|V|"),
     ("∂|V|/∂P: voltage per MW", "dv_dp", "pq_names", "non_slack_names", "10⁻³ pu per MW", 1e3, "P", "|V|"),
@@ -47,14 +51,20 @@ class SensitivityPanel(QWidget):
                                     "other. Areas of the network then show up as blocks along the diagonal.")
         self.group_check.toggled.connect(self._draw)
         self.relative_check = QCheckBox("Relative")
-        self.relative_check.setToolTip("Shows every effect as a percentage of the effect at the injection bus itself, so that\n"
-                                       "you see how far the influence of a bus reaches, whatever its strength.")
+        self.relative_check.setToolTip("Shows every effect as a percentage of the strongest effect of the same injection\n"
+                                       "(normally the one at the injection bus itself), so that you see how far the influence\n"
+                                       "of a bus reaches, whatever its strength.")
         self.relative_check.toggled.connect(self._draw)
         top = QHBoxLayout()
         top.addWidget(self.view_combo)
         top.addWidget(self.group_check)
         top.addWidget(self.relative_check)
         top.addStretch()
+        self.large_button = QPushButton("Work it out")
+        self.large_button.setToolTip("Large case: the matrix is worked out only when asked for.")
+        self.large_button.clicked.connect(self._work_out_large)
+        self.large_button.hide()
+        top.addWidget(self.large_button)
         top.addWidget(self.copy_button)
 
         self.figure = Figure(dpi=100, layout="constrained")
@@ -77,6 +87,7 @@ class SensitivityPanel(QWidget):
         """Keep the result of a run. The matrix is worked out when the tab is opened."""
         self.result = result if result is not None and result.converged else None
         self.sensitivities = None
+        self.large_ok = False                     # a large case is worked out only when asked for
         if self.isVisible() or self.result is None:
             self._draw()
 
@@ -84,6 +95,14 @@ class SensitivityPanel(QWidget):
         super().showEvent(event)
         if self.result is not None and self.sensitivities is None:
             self._draw()
+
+    def _work_out_large(self):
+        self.large_ok = True
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self._draw()
+        finally:
+            QApplication.restoreOverrideCursor()
 
     def _hide_hover(self):
         """Called by the toolbar before saving. There is no hover box here."""
@@ -97,7 +116,18 @@ class SensitivityPanel(QWidget):
         self.figure.set_facecolor(C.SURFACE)
         self.matrix = None
         self.copy_button.setEnabled(False)
+        self.large_button.hide()
         if self.result is not None and self.sensitivities is None:
+            n = len(self.result.network.on)
+            if n > LARGE_CASE and not self.large_ok:
+                size_mb = (2 * n) ** 2 * 8 * 2 / 1e6          # J⁻¹ and the identity it is solved from
+                self.figure.text(0.5, 0.5, f"This case has {n} buses. The matrix is dense: about {size_mb:,.0f} MB of "
+                                 f"memory and a few seconds.\nPress \"Work it out\" to see it.",
+                                 ha="center", va="center", color=C.PLOT_LIMIT)
+                self.readout.setText("")
+                self.large_button.show()
+                self.canvas.draw_idle()
+                return
             self.sensitivities = sensitivities_of(self.result)
         _, matrix_name, rows_name, columns_name, unit, factor, injected, quantity = VIEWS[self.view_combo.currentIndex()]
         values = None if self.sensitivities is None else getattr(self.sensitivities, matrix_name) * factor

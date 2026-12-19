@@ -1,6 +1,8 @@
-numpy
-pandas
-scipy
-PySide6
-matplotlib
-openpyxl
+# The versions PowerFlow IQ was tested with (Windows, Python 3.13.3, 18-19 Dec 2026).
+# Pinned so that the .exe is built from the same libraries on any machine.
+numpy==2.5.5
+pandas==3.1.2
+scipy==1.18.1
+PySide6==6.12.1
+matplotlib==3.11.2
+openpyxl==3.1.5

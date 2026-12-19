@@ -79,9 +79,11 @@ def _size(table, row):
 
 
 def _key(df):
-    """Elements are matched by name (ids change when an element is deleted)."""
+    """Elements are matched by name (ids change when an element is deleted), and by which one of that
+    name they are, should two share a name: {(name, 0): row, (name, 1): row, ...}."""
     names = df["name"].astype(str) if "name" in df.columns else df["id"].astype(str)
-    return dict(zip(names, df.to_dict("records")))
+    number = names.groupby(names).cumcount()
+    return dict(zip(zip(names, number), df.to_dict("records")))
 
 
 def _same(x, y):
@@ -98,8 +100,8 @@ def investment_items(tables_a, tables_b, inputs: CostInputs):
         if table not in tables_a or table not in tables_b:
             continue
         a, b = _key(tables_a[table]), _key(tables_b[table])
-        for name, new in b.items():
-            old = a.get(name)
+        for key, new in b.items():
+            name, old = key[0], a.get(key)
             on = bool(new.get("in_service", True))
             if old is None:
                 if table in SIZED and on:
@@ -121,9 +123,9 @@ def investment_items(tables_a, tables_b, inputs: CostInputs):
                                  more * getattr(inputs, price)))
                     continue
             rows.append((name, table, "changed: " + ", ".join(changed), np.nan, "", 0.0))
-        for name in a:
-            if name not in b:
-                rows.append((name, table, "deleted", np.nan, "", 0.0))
+        for key in a:
+            if key not in b:
+                rows.append((key[0], table, "deleted", np.nan, "", 0.0))
     return pd.DataFrame(rows, columns=["element", "table", "change", "amount", "unit", "cost"])
 
 
