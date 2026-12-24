@@ -46,7 +46,7 @@ Networks split into islands, with several slack buses, or with buses out of serv
 
 1. **Case data:** the input tables, one tab per table. Edit them here.
 2. **Newton–Raphson Solver:** tolerance, iterations, voltage limits, load scale and options, and **Run power flow (F5)**.
-3. **Pages:** Results, N−1 sweep, Load sweep and Compare.
+3. **Pages:** Results, Load sweep, N−1 sweep and Compare.
 4. **Messages:** every information, warning and error, newest at the bottom.
 5. **Status line:** CONVERGED (green), CONVERGED · Q LIMITS UNSETTLED (amber) or NOT CONVERGED (red), iterations, max mismatch and time; a red alarm with the number of voltage violations and overloads; OUT OF DATE (orange) when the results no longer match the case or the settings.
 6. **Top bar:** File, **Settings** and **User's Manual**.
@@ -373,6 +373,8 @@ Loading of a line = larger end current ÷ Rated Current. Loading of a transforme
 
 Voltage magnitude (with the limits, dashed) and voltage angle against the buses. Violations are red points. **Hover** over a bus to read its name, type, \|V\|, θ and limits. The toolbar zooms (magnifier), pans (arrows), goes back to the whole view (home) and saves (disk). Zooming in labels more buses.
 
+**Pop out**, next to the disk in the toolbar of every plot in the program, moves the plot to its own window, together with the choices that belong to it. There it can be made larger, or put next to other plots or on a second screen, and it still follows every run (F5 works there too). **Put back**, Esc or closing the window returns it to its page.
+
 ### 8.5 Where to act tab
 
 Shows at which buses a little more Q (or P) helps most for a goal, from the sensitivities at the solution:
@@ -400,28 +402,13 @@ A heatmap of how one quantity at each bus (rows) changes when another bus (colum
 - **∂\|V\|/∂P:** voltage per MW
 - **∂θ/∂P:** angle per MW (degrees per MW)
 
-Blue means it goes up, red down. Hover over a cell to read it. **Group buses that move together** orders the buses by electrical distance, so areas show up as blocks on the diagonal. **Relative** shows each column as a percentage of its strongest effect, to see how far a bus's influence reaches. **Copy as table** copies the matrix for Excel. In a case of more than 1500 buses the matrix (dense: n² numbers) is worked out only when **Work it out** is pressed.
+Blue means it goes up, red down. Hover over a cell to read it. The map is always square, and so is the zoom: the magnifier marks a square, and the right button zooms out. The boxes next to the toolbar show which buses are on the **x axis** and the **y axis**, in whole buses; choose others there to go straight to a part of the map. If the two ranges differ in length, the cells are stretched to keep the map square. The range stays after a new run and with **Relative**; **Home** shows all the buses again. The text below gives the strongest effect in the range shown. **Group buses that move together** orders the buses by electrical distance, so areas show up as blocks on the diagonal. **Relative** shows each column as a percentage of its strongest effect, to see how far a bus's influence reaches. **Copy as table** copies the matrix for Excel. In a case of more than 1500 buses the matrix (dense: n² numbers) is worked out only when **Work it out** is pressed.
 
 ### 8.7 Convergence tab
 
 The largest mismatch at each iteration, as a table and as a plot on a log scale with the tolerance dashed. With Q limits, each solve after a PV bus became PQ has its own colour. Newton–Raphson near the solution roughly squares the mismatch at each step (quadratic convergence).
 
-## 9 N−1 sweep
-
-Takes every line, transformer (and generator, if ticked) out in turn and solves the case again with the same settings.
-
-| Result | Meaning |
-|---|---|
-| No solution | Newton–Raphson finds no solution without this element. |
-| Part cut off | Some buses lose their supply; the table gives how many and the load lost. |
-| New problems | Voltage violations or overloads that the base case doesn't have. |
-| OK | Nothing new outside its limits. |
-
-The worst outages come first. **Show only outages with problems** hides the OK ones. Select an outage to read, below the table, which buses and branches go outside their limits. **Compare with base case** puts it on the Compare page (it runs in the background). **Save table…** saves the table.
-
-The headline starts with **Out of date** when the case was edited after the sweep, or when the solver settings differ from the ones it was run with (the note goes away if they are put back). The Load sweep page does the same for the settings it uses (not Loads × or Q limits, which it sets itself).
-
-## 10 Load sweep
+## 9 Load sweep
 
 Raises P and Q of all the loads together (and P of the generators, with **Generators too**) from **Loads × from** to **to**, in steps of **step**, until there is no solution. Near the end the steps are halved until the largest load is found to within 0.001. **Q limits** keeps the generators within their limits; without them the largest load comes out too high. Defaults: from 1.00 to 5.00, step 0.10, both ticked.
 
@@ -429,11 +416,11 @@ The headline gives the **largest load** (loads × and MW), the lowest \|V\| ther
 
 **Keep as reference** keeps the curves as dashed lines, to see what a change of the case does.
 
-### 10.1 PV curves
+### 9.1 PV curves
 
 \|V\| of the ticked buses against the load scale (bottom axis) and the total load in MW (top axis). The critical buses are ticked to begin with; tick others in the list on the right. A red line marks the largest load; dotted lines mark where generators reach a Q limit.
 
-### 10.2 Closeness to collapse
+### 9.2 Closeness to collapse
 
 Three indicators against the load scale:
 
@@ -441,11 +428,11 @@ Three indicators against the load scale:
 - **σmin:** the smallest singular value of the Jacobian; it reaches zero at the nose of the PV curve.
 - **Estimated loads ×:** at each point, from straight lines through the last two points (14.11): while reserve is left, where the **Q reserve is used up** (blue); after that, where the **nose** is, from σmin² (orange). They are not the same: the reserve runs out before the nose, so the blue estimate comes early (Experiment 3 Task 2: 2.445 at loads × 2.3, nose at 2.853). The red line is the largest load found.
 
-### 10.3 Table
+### 9.3 Table
 
 Every point of the sweep: load scale, load (MW), iterations, σmin, reserve, losses, the lowest \|V\| and where, and the generators at a Q limit. **Save table…** saves it with \|V\| of every bus.
 
-### 10.4 Under each outage
+### 9.4 Under each outage
 
 The load sweep without any outage, then with each line, transformer (or generator) out in turn. The smallest of the largest loads is the **N−1 load limit**: up to there the network has a solution after any one of these outages.
 
@@ -461,6 +448,21 @@ The load sweep without any outage, then with each line, transformer (or generato
 The bars show the worst outages, each from the first load scale, so their length is the margin. The margins, and *Load must be cut*, are measured from the first load scale of the sweep (**from**), taken as the peak load; the summary says so when it isn't 1. The table lists every outage with its largest load (× and MW), the change from no outage, the lowest \|V\| there, the generators that reach a Q limit just past it and the buses cut off. **Sweep this outage** (or a double-click) runs the full sweep with that element out and shows its PV curves, with the curves without any outage dashed.
 
 Time on the development PC (with Q limits where they have a solution): about 3 s for IEEE 30, 30 s for IEEE 118 and 2 minutes for IEEE 300 (without Q limits). **Stop** keeps what is done so far.
+
+## 10 N−1 sweep
+
+Takes every line, transformer (and generator, if ticked) out in turn and solves the case again with the same settings.
+
+| Result | Meaning |
+|---|---|
+| No solution | Newton–Raphson finds no solution without this element. |
+| Part cut off | Some buses lose their supply; the table gives how many and the load lost. |
+| New problems | Voltage violations or overloads that the base case doesn't have. |
+| OK | Nothing new outside its limits. |
+
+The worst outages come first. **Show only outages with problems** hides the OK ones. Select an outage to read, below the table, which buses and branches go outside their limits. **Compare with base case** puts it on the Compare page (it runs in the background). **Save table…** saves the table.
+
+The headline starts with **Out of date** when the case was edited after the sweep, or when the solver settings differ from the ones it was run with (the note goes away if they are put back). The Load sweep page does the same for the settings it uses (not Loads × or Q limits, which it sets itself).
 
 ## 11 Compare
 
@@ -757,6 +759,7 @@ On the test computer IEEE 300 takes about 20 ms in total; the solve itself about
 | Delete | Delete the selected elements |
 | Ctrl+C | Copy the selected cells |
 | Ctrl+F, F3, Shift+F3, Esc | In the manual: search, next, previous, close |
+| Esc | In the window of a popped-out plot: put it back |
 
 ## 18 Glossary
 

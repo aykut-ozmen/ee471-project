@@ -242,7 +242,7 @@ QTabBar::tab {{
 QTabBar::tab:selected {{ color: {TEXT}; border-bottom: 2px solid {ACCENT}; font-weight: 600; }}
 QTabBar::tab:hover:!selected {{ color: {TEXT}; }}
 
-/* the pages on the right: Results, N-1 sweep, Load sweep, Compare */
+/* the pages on the right: Results, Load sweep, N-1 sweep, Compare */
 QTabWidget#pages::pane {{ border: 1px solid {BORDER}; border-radius: 6px; top: -1px; background: {SURFACE}; }}
 QTabBar#pageBar::tab {{
     color: {MUTED};

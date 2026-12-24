@@ -14,6 +14,7 @@ from compare import compare_branches, compare_buses, totals_table
 from engine import PowerFlowResult, Settings
 from ui.costs_panel import CostsPanel
 from ui.plots import PlotToolbar, label_buses, style_axes, style_legend
+from ui.popout import PopOut
 from ui.table_model import DataFrameModel, DataFrameView
 from ui.theme import C
 
@@ -81,7 +82,7 @@ class ComparePanel(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.totals_view, "Totals")           # every version, not only A and B
         self.plot = ComparePlot()
-        self.tabs.addTab(self.plot, "Voltage profile")
+        self.tabs.addTab(PopOut(self.plot, "Voltage profile of two versions"), "Voltage profile")
         self.bus_model = DataFrameModel(
             headers={"bus": "Bus", "vm_pu_a": "|V| A (p.u.)", "vm_pu_b": "|V| B (p.u.)", "dvm_pu": "Change (p.u.)",
                      "va_degree_a": "Angle A (°)", "va_degree_b": "Angle B (°)", "dva_degree": "Change (°)",

@@ -10,6 +10,8 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolb
 from matplotlib.figure import Figure
 from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.ticker import FuncFormatter, Locator
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
 from ui.theme import C, light_colours
@@ -84,9 +86,41 @@ def label_buses(axis, names, first, rotated):
     axis.set_major_formatter(FuncFormatter(text))
 
 
+def window_icon(back):
+    """A window with an arrow going out of it, or into it (back), in the text colour of the theme."""
+    pixmap = QPixmap(96, 96)                    # drawn large and scaled down, so it is sharp on any screen
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(4, 4)                         # from here on in a box of 24 by 24
+    painter.setPen(QPen(QColor(C.TEXT), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin))
+    painter.drawPolyline([QPointF(11, 5), QPointF(4, 5), QPointF(4, 20), QPointF(19, 20), QPointF(19, 13)])
+    painter.drawLine(QPointF(11, 13), QPointF(21, 3))
+    tip = [(11, 6.5), (11, 13), (17.5, 13)] if back else [(14.5, 3), (21, 3), (21, 9.5)]
+    painter.drawPolyline([QPointF(x, y) for x, y in tip])
+    painter.end()
+    return QIcon(pixmap)
+
+
 class PlotToolbar(NavigationToolbar2QT):
-    """The matplotlib toolbar with only Home, Pan, Zoom and Save."""
+    """The matplotlib toolbar with only Home, Pan, Zoom and Save, and Pop out (see ui/popout.py)."""
     toolitems = [t for t in NavigationToolbar2QT.toolitems if t[0] in ("Home", "Pan", "Zoom", "Save")]
+    pop_action = None
+    popped_out = False
+
+    def add_pop_out(self, slot):
+        """The button that moves the plot to its own window, and back."""
+        self.pop_action = self.addAction("", slot)
+        self.widgetForAction(self.pop_action).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.show_popped_out(False)
+
+    def show_popped_out(self, popped_out):
+        self.popped_out = popped_out
+        self.pop_action.setText("Put back" if popped_out else "Pop out")
+        self.pop_action.setToolTip("Puts the plot back in the main window (so does closing this window)" if popped_out
+                                   else "Opens the plot in its own window. It still follows every run.")
+        self.pop_action.setIcon(window_icon(back=popped_out))
 
     def save_figure(self, *args):
         # Save can also be pressed with S or Ctrl+S.
@@ -98,6 +132,8 @@ class PlotToolbar(NavigationToolbar2QT):
         for text, _, image, callback in self.toolitems:
             if text is not None and callback in self._actions:
                 self._actions[callback].setIcon(self._icon(image + ".png"))
+        if self.pop_action is not None:
+            self.pop_action.setIcon(window_icon(back=self.popped_out))
 
 
 @contextmanager

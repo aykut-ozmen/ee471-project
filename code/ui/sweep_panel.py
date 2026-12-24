@@ -16,6 +16,7 @@ from load_sweep import collapse_outlook, ended_by_limit
 from outage_limits import BEYOND, LOAD_CUT, LOAD_LOST, LOW_MARGIN, MIN_MARGIN, NO_SOLUTION
 from ui.n1_panel import KIND_TEXT
 from ui.plots import PlotToolbar, style_axes, style_legend
+from ui.popout import PopOut
 from ui.labels import out_of_date
 from ui.table_model import DataFrameModel, DataFrameView
 from ui.theme import C, fixed_width
@@ -112,8 +113,9 @@ class SweepPanel(QWidget):
                      "p_loss_mw": "{:.2f}", "vm_min_pu": "{:.4f}"})
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(pv_page, "PV curves")
-        self.tabs.addTab(self.collapse_plot, "Closeness to collapse")
+        # the list of buses goes to the window of the PV curves too
+        self.tabs.addTab(PopOut(pv_page, "PV curves", toolbar=self.pv_plot.toolbar), "PV curves")
+        self.tabs.addTab(PopOut(self.collapse_plot, "Closeness to collapse"), "Closeness to collapse")
         self.tabs.addTab(DataFrameView(self.model, stretch_last=False), "Table")
         self.tabs.addTab(self._outage_page(), "Under each outage")
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -196,7 +198,7 @@ class SweepPanel(QWidget):
 
         split = QSplitter(Qt.Orientation.Vertical)
         split.setChildrenCollapsible(False)
-        split.addWidget(self.outage_plot)
+        split.addWidget(PopOut(self.outage_plot, "Largest load under each outage"))
         split.addWidget(self.outage_view)
         split.setSizes([300, 300])
 

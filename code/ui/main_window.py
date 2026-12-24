@@ -31,6 +31,7 @@ from ui.compare_panel import ComparePanel, Version
 from ui.messages_panel import MessagesPanel
 from ui.n1_panel import N1Panel
 from ui.plots import ProfilePlots, style_axes, style_legend
+from ui.popout import PopOut
 from ui.sensitivity_panel import SensitivityPanel
 from ui.summary import SummaryPanel
 from ui.sweep_panel import SweepPanel, SweepPlot
@@ -343,12 +344,6 @@ class MainWindow(QMainWindow):
         page_bar.setDrawBase(False)
         self.pages.setTabBar(page_bar)
         self.pages.addTab(self._build_results_page(), "Results")
-        self.n1_panel = N1Panel()
-        self.n1_panel.run_requested.connect(self.run_n1)
-        self.n1_panel.stop_requested.connect(self._stop_job)
-        self.n1_panel.compare_requested.connect(self.compare_outage)
-        self.n1_panel.csv_requested.connect(self.save_csv_dialog)
-        self.pages.addTab(self.n1_panel, "N−1 sweep")
         self.sweep_panel = SweepPanel()
         self.sweep_panel.run_requested.connect(self.run_sweep)
         self.sweep_panel.outages_requested.connect(self.run_outage_limits)
@@ -356,6 +351,12 @@ class MainWindow(QMainWindow):
         self.sweep_panel.stop_requested.connect(self._stop_job)
         self.sweep_panel.csv_requested.connect(self.save_csv_dialog)
         self.pages.addTab(self.sweep_panel, "Load sweep")
+        self.n1_panel = N1Panel()
+        self.n1_panel.run_requested.connect(self.run_n1)
+        self.n1_panel.stop_requested.connect(self._stop_job)
+        self.n1_panel.compare_requested.connect(self.compare_outage)
+        self.n1_panel.csv_requested.connect(self.save_csv_dialog)
+        self.pages.addTab(self.n1_panel, "N−1 sweep")
         self.compare_panel = ComparePanel()
         self.compare_panel.restore_requested.connect(self.restore_version)
         self.compare_panel.csv_requested.connect(self.save_csv_dialog)
@@ -363,6 +364,10 @@ class MainWindow(QMainWindow):
         self.compare_panel.costs.stop_requested.connect(self._stop_job)
         self.pages.addTab(self.compare_panel, "Compare")
         layout.addWidget(self.pages, stretch=1)
+
+        # F5, F1 and Ctrl+D also work in the window of a plot that was popped out
+        for place in right.findChildren(PopOut):
+            place.plot_window.addActions([self.run_action, self.manual_action, self.dark_action])
         return right
 
     def _build_solver_box(self):
@@ -613,17 +618,17 @@ class MainWindow(QMainWindow):
 
         # |V| and angle profiles
         self.plots = ProfilePlots()
-        self.result_tabs.addTab(self.plots, "Profiles")
+        self.result_tabs.addTab(PopOut(self.plots, "Profiles"), "Profiles")
 
         # Where a little more Q or P helps most
         self.actions = ActionPanel()
         self.actions.test_requested.connect(self.test_injection)
         self.actions.exact_requested.connect(self.find_exact_amount)
-        self.result_tabs.addTab(self.actions, "Where to act")
+        self.result_tabs.addTab(PopOut(self.actions, "Where to act"), "Where to act")
 
         # Voltage sensitivities, from the Jacobian at the solution
         self.sensitivity = SensitivityPanel()
-        self.result_tabs.addTab(self.sensitivity, "Sensitivity")
+        self.result_tabs.addTab(PopOut(self.sensitivity, "Sensitivity", size=(780, 860)), "Sensitivity")
 
         # Convergence: largest mismatch at each iteration
         self.convergence_model = DataFrameModel(
@@ -634,7 +639,7 @@ class MainWindow(QMainWindow):
         convergence = QSplitter(Qt.Orientation.Horizontal)
         convergence.setChildrenCollapsible(False)
         convergence.addWidget(DataFrameView(self.convergence_model, stretch_last=False))
-        convergence.addWidget(self.convergence_plot)
+        convergence.addWidget(PopOut(self.convergence_plot, "Convergence"))
         convergence.setSizes([260, 640])
         self.result_tabs.addTab(convergence, "Convergence")
 
@@ -1646,6 +1651,8 @@ class MainWindow(QMainWindow):
             self.worker.stop()     # a study ends at its next progress report; a single run finishes first
             self.worker.wait()
         self.store.setValue("geometry", self.saveGeometry())
+        for place in self.findChildren(PopOut):
+            place.put_back()                   # the windows of the plots close with this one
         if self.manual_window is not None:
             self.manual_window.close()         # a window of its own; it would keep the program running
         super().closeEvent(event)
