@@ -96,6 +96,7 @@ class SensitivityPanel(QWidget):
         self.matrix = None            # the values of the whole map, in the unit of the colour bar
         self.rows, self.columns = [], []          # bus names along the y and the x axis
         self.shown = (0, 0, 0, 0)     # the range shown: first column, last column, first row, last row
+        self.range_note = ""          # second line of the text below the map: the strongest effect in the range
 
         self.view_combo = QComboBox()
         self.view_combo.addItems([view[0] for view in VIEWS])
@@ -289,6 +290,7 @@ class SensitivityPanel(QWidget):
         for combo, k in zip(self.range_combos, self.shown):
             combo.setCurrentIndex(k)
             combo.setEnabled(True)
+        self.range_note = self._note_on_range()    # here, and not at every mouse move: slow in large cases
         self._show_hint()
         self.canvas.draw_idle()
 
@@ -345,20 +347,28 @@ class SensitivityPanel(QWidget):
         self.show_range(*ends)
 
     # ------------------------------------------------------------------ reading values
-    def _show_hint(self):
-        if self.matrix is None:
-            return
+    def _note_on_range(self):
+        """The strongest effect in the range shown."""
+        if self.relative:       # every column reaches 100 % at its own strongest effect, so there is no single one
+            return ("Relative: each column is scaled to the strongest effect of its bus, so the map shows how far "
+                    "each bus's influence reaches, not how strong it is.")
         x0, x1, y0, y1 = self.shown
         part = np.abs(self.matrix[y0:y1 + 1, x0:x1 + 1])
         a, b = np.unravel_index(np.argmax(part), part.shape)
-        a, b = a + y0, b + x0
+        return f"Strongest{'' if part.size == self.matrix.size else ' in this range'}: {self._describe(a + y0, b + x0)}"
+
+    def _show_hint(self):
+        """The text below the map while the mouse is not on it."""
+        if self.matrix is None:
+            return
         quantity = VIEWS[self.view_combo.currentIndex()][7]
-        # Relative: every column reaches 100 % at its own strongest effect, so a "strongest" cell says nothing
-        last = ("Relative: each column is scaled to the strongest effect of its bus, so the map shows how far "
-                "each bus's influence reaches, not how strong it is." if self.relative
-                else f"Strongest{'' if part.size == self.matrix.size else ' in this range'}: {self._describe(a, b)}")
-        self.readout.setText(f"Blue: the {'angle' if quantity == 'angle' else 'voltage'} goes up. Red: it goes down. "
-                             f"Hover over a cell to read it.\n{last}")
+        self._show_text(f"Blue: the {'angle' if quantity == 'angle' else 'voltage'} goes up. Red: it goes down. "
+                        f"Hover over a cell to read it.")
+
+    def _show_text(self, first_line):
+        """Only the first line follows the mouse. The second one stays, so the text keeps its height and
+        the map above it doesn't change size."""
+        self.readout.setText(f"{first_line}\n{self.range_note}")
 
     def _describe(self, a, b):
         view = VIEWS[self.view_combo.currentIndex()]
@@ -376,7 +386,7 @@ class SensitivityPanel(QWidget):
             return
         a, b = int(round(event.ydata)), int(round(event.xdata))
         if 0 <= a < self.matrix.shape[0] and 0 <= b < self.matrix.shape[1]:
-            self.readout.setText(self._describe(a, b))
+            self._show_text(self._describe(a, b))
 
     def copy_table(self):
         """The matrix in its real unit (pu or degrees per MW or MVAr, or % if relative), tab separated."""
