@@ -34,6 +34,7 @@ DEFAULT_VMIN_PU = 0.95   # voltage limits for buses that have none in the case f
 DEFAULT_VMAX_PU = 1.05
 MAX_LOADING_PERCENT = 100.0   # a line or transformer above this is overloaded
 LIMIT_MARGIN_PU = 1e-6   # a bus exactly at its limit (within rounding) is not a violation
+LIMIT_MARGIN_MW = 1e-3   # the same for the P of the slack
 LOW_VOLTAGE_PU = 0.5     # a solution with |V| below this, or with more than 90 degrees across a
 MAX_ANGLE_DEG = 90.0     # branch, is probably not the normal operating point (see check_plausible)
 
@@ -97,9 +98,11 @@ class PowerFlowResult:
     """Everything one power flow run produces."""
     case_name: str = ""
     base_mva: float = math.nan
+    settings: Settings = None                              # the settings of this run
 
     # convergence
     converged: bool = False
+    failure: str = ""                                      # in a few words, why Newton-Raphson did not converge
     iterations: int = 0
     max_mismatch_pu: float = math.nan
     mismatch_history: list = field(default_factory=list)   # largest mismatch at each iteration
@@ -122,6 +125,8 @@ class PowerFlowResult:
     q_gen_mvar: np.ndarray = None
     q_limit: list = field(default_factory=list)            # "max" or "min": PV bus made PQ at that limit, else ""
     q_settled: bool = True                                 # False: buses kept switching between PV and PQ
+    # every slack whose P is outside the limits of its sources: (bus, P, "above" or "below", the limit), in MW
+    slack_p_outside: list = field(default_factory=list)
 
     # totals
     p_loss_mw: float = math.nan
@@ -319,6 +324,56 @@ def report_q_limits(q_run, on, Q_min, Q_max, Q_load, result, settings):
                        f"The slack has to balance the network, so it is not limited.")
 
 
+def source_p_limits(tables, idx, k):
+    """(lowest, highest) P in MW that the external grids and generators in service at bus k can supply
+    together. NaN where one of them has no limit in the case; None if there is no source at the bus."""
+    low, high, found = 0.0, 0.0, False
+    for table in ("ExternalGrid", "Generator"):
+        df = tables[table]
+        here = service_flags(df) & np.array([idx[bus] == k for bus in df["node"]], dtype=bool)
+        if not here.any():
+            continue
+        found = True
+        # skipna=False: one source without a limit leaves the whole bus without one
+        limits = [pd.to_numeric(df[column][here], errors="coerce").sum(skipna=False) if column in df.columns else np.nan
+                  for column in ("min_p_mw", "max_p_mw")]
+        low, high = low + limits[0], high + limits[1]
+    return (float(low), float(high)) if found else None
+
+
+def outside_p_limits(bus, p, limits):
+    """(bus, p, "above" or "below", the limit passed) if p is outside limits = (lowest, highest), all in
+    MW; None if it is inside, or if there is no limit (NaN, or limits None)."""
+    if limits is None:
+        return None
+    low, high = limits
+    if p > high + LIMIT_MARGIN_MW:               # never true if the limit is NaN
+        return bus, p, "above", high
+    if p < low - LIMIT_MARGIN_MW:
+        return bus, p, "below", low
+    return None
+
+
+def check_slack_p(tables, idx, result):
+    """Warn when a slack has to supply more P than the sources at its bus can, or less than they must.
+
+    The slack balances the network, so its P is a result of the run. The P of every other source is
+    an input, and checks.py compares that with its limits.
+    """
+    for k, kind in enumerate(result.bus_types):
+        if kind != "slack":
+            continue
+        # no limits at a bus set to slack without a source
+        found = outside_p_limits(result.bus_names[k], float(result.p_gen_mw[k]), source_p_limits(tables, idx, k))
+        if found is None:
+            continue
+        result.slack_p_outside.append(found)
+        bus, p, side, limit = found
+        advice = "raise the P of other generators, or lower the load" if side == "above" else "lower the P of other generators"
+        result.warning(f"The slack at {bus} supplies {p:.1f} MW, {side} its limit of {limit:g} MW "
+                       f"({'max_p_mw' if side == 'above' else 'min_p_mw'}). It can't run like this: {advice}.")
+
+
 def q_reserve(on, start_types, Q_max, Q_load, result):
     """Reactive power reserve of the buses that started as PV, see PowerFlowResult.q_reserve_mvar.
     A generator beyond its Qmax (the limits are not enforced) counts as zero."""
@@ -451,7 +506,7 @@ def run_power_flow(tables, settings=None, start=None):
     if settings is None:
         settings = Settings()
 
-    result = PowerFlowResult()
+    result = PowerFlowResult(settings=settings)
     t_start = perf_counter()
 
     network = tables.get("Network", {})
@@ -597,10 +652,12 @@ def run_power_flow(tables, settings=None, start=None):
             text = (f"Newton-Raphson diverged after {plural(iterations, 'iteration')} "
                     f"(max mismatch {first:.2e} pu at the start, {last:.2e} pu at the end). "
                     f"The case may have no solution, e.g. too much load, or wrong data.")
+            how = "Diverged"
         else:
             text = (f"Newton-Raphson did not converge in {plural(iterations, 'iteration')}: "
                     f"the max mismatch went down from {first:.2e} to {last:.2e} pu, but not below "
                     f"the tolerance. More iterations may help.")
+            how = "Tolerance not reached"
 
         # Where the mismatch is largest, as a hint to the cause. The solver returns the
         # voltages of the iteration that came closest to a solution.
@@ -611,6 +668,8 @@ def run_power_flow(tables, settings=None, start=None):
         unit = "MW" if kind == "P" else "MVAr"
         text += (f" Closest to a solution at iteration {best}: largest mismatch at "
                  f"{result.bus_names[on[k]]}, Δ{kind} = {dS * result.base_mva:.1f} {unit}.")
+        result.failure = (f"{how} after {plural(iterations, 'iteration')}; largest mismatch at {result.bus_names[on[k]]}, "
+                          f"Δ{kind} = {dS * result.base_mva:.1f} {unit}")
         if result.n_solves > 1:
             text += (f" This was solve {result.n_solves}, after {plural(sum(1 for q in result.q_limit if q), 'bus')} "
                      f"reached a Q limit. Without the limits the case converges, so the generators may not "
@@ -628,6 +687,7 @@ def run_power_flow(tables, settings=None, start=None):
     result.q_load_mvar = float(Q_load[on].sum() * result.base_mva)
     source_output(tables, idx, on, Ybus, V_mag, V_ang, P_load, Q_load, result)
     report_q_limits(q_run, on, Q_min, Q_max, Q_load[on], result, settings)
+    check_slack_p(tables, idx, result)
     q_reserve(on, on_types, Q_max, Q_load[on], result)
     check_plausible(branches, result)
 

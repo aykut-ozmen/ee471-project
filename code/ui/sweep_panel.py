@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QDoubleSpinBox, QHBoxLayout, QLabel, Q
                                QProgressBar, QPushButton, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from engine import plural
-from load_sweep import collapse_outlook, ended_by_limit
+from load_sweep import PAST_P_LIMIT, collapse_outlook, ended_by_limit, p_limit_text
 from outage_limits import BEYOND, LOAD_CUT, LOAD_LOST, LOW_MARGIN, MIN_MARGIN, NO_SOLUTION
 from ui.n1_panel import KIND_TEXT
 from ui.plots import PlotToolbar, style_axes, style_legend
@@ -107,10 +107,11 @@ class SweepPanel(QWidget):
         self.model = DataFrameModel(
             headers={"load_scale": "Loads ×", "p_load_mw": "Load (MW)", "iterations": "Iterations",
                      "sigma_min": "σmin", "q_reserve_mvar": "Q reserve (MVAr)", "p_loss_mw": "P losses (MW)",
+                     "slack_p_mw": "Slack P (MW)", "slack_limit": "Slack P limit",
                      "vm_min_pu": "Lowest |V| (pu)", "vm_min_bus": "At bus", "buses_at_q_limit": "At a Q limit",
                      "critical_buses": "Critical buses (weight)"},
             formats={"load_scale": "{:.4f}", "p_load_mw": "{:.1f}", "sigma_min": "{:.4f}", "q_reserve_mvar": "{:.1f}",
-                     "p_loss_mw": "{:.2f}", "vm_min_pu": "{:.4f}"})
+                     "p_loss_mw": "{:.2f}", "slack_p_mw": "{:.1f}", "vm_min_pu": "{:.4f}"})
 
         self.tabs = QTabWidget()
         # the list of buses goes to the window of the PV curves too
@@ -332,6 +333,9 @@ class SweepPanel(QWidget):
         if limits:
             shown = ", ".join(f"{html.escape(bus)} at {scale:.2f}" for bus, scale in limits[:6])
             text += f"<br>Q limits reached: {shown}{f' and {len(limits) - 6} more' if len(limits) > 6 else ''}."
+        p_limits = p_limit_text(s)
+        if p_limits:
+            text += f"<br><b>P limits:</b> {html.escape(p_limits)}. {PAST_P_LIMIT}"
         r = self.reference
         if r is not None and r is not s:
             which = f" ({html.escape(r.label)})" if r.label else ""
@@ -575,6 +579,9 @@ class SweepPanel(QWidget):
         self._mark_limits(ax)
         if np.isfinite(s.scale_failed):
             ax.axvline(s.scale_max, color=C.BAD, lw=1.2, label=f"Largest load, × {s.scale_max:.3f}")
+        p_limits = [limit[0] for limit in (s.slack_limit, s.gen_limit) if limit is not None]
+        if p_limits and min(p_limits) >= s.start:                 # the first P limit reached: the slack or a generator
+            ax.axvline(min(p_limits), color=C.BAD, lw=1.1, ls="--", label=f"First P limit, × {min(p_limits):.3f}")
         ax.set_xlabel("Loads ×")
         ax.set_ylabel("|V| (pu)")
         style_axes(ax)

@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QKeySequence, QTextDocument
 from PySide6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QApplication, QComboBox, QHeaderView,
                                QStyle, QStyledItemDelegate, QStyleOptionHeader, QTableView)
 
+from ui.number_fields import select_whole_numbers
 from ui.theme import C
 
 SORT_ROLE = Qt.ItemDataRole.UserRole   # role that returns the raw value, used for sorting
@@ -101,6 +102,8 @@ class DataFrameModel(QAbstractTableModel):
 
         if role == Qt.ItemDataRole.DisplayRole:
             return self._format(column, value)
+        if role == Qt.ItemDataRole.ToolTipRole:            # a long text may not fit in its column
+            return value if isinstance(value, str) and len(value) > 30 else None
         if role == Qt.ItemDataRole.EditRole:
             # the full value, not the rounded display text
             if isinstance(value, Real) and column in self.scales:
@@ -179,7 +182,7 @@ class DataFrameModel(QAbstractTableModel):
             if new is None:
                 return False
             if column == "name" and new != old:
-                # elements are found by name (results, Compare, Costs), so two must not share one
+                # elements are found by name (results, Compare), so two must not share one
                 if new == "":
                     self.edit_rejected.emit("name: a name can't be empty.")
                     return False
@@ -317,7 +320,9 @@ class ChoiceDelegate(QStyledItemDelegate):
             # Picking an item finishes the edit, so it counts at once (e.g. for F5 straight after)
             combo.activated.connect(lambda _, editor=combo: self._finish(editor))
             return combo
-        return super().createEditor(parent, option, index)
+        editor = super().createEditor(parent, option, index)
+        select_whole_numbers(editor)
+        return editor
 
     def setEditorData(self, editor, index):
         if isinstance(editor, QComboBox):

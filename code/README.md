@@ -45,7 +45,7 @@ python main.py
 2. **Case data** shows the input tables, one tab per table (Node, ExternalGrid, Generator, Load, Shunt, Line, Transformer). The columns have names with units ("Active Power (MW)"); rest the mouse on a column header to see its tag in the case file (`p_mw`) and what it means. Click a column header to sort. Ctrl+C copies the selected cells, ready to paste into Excel.
    - **Editing:** double-click a cell (or start typing) to change it. Bus references (`node`, `from_node`, `hv_node`, ...) are picked from a list of the existing buses. Grey columns can't be edited.
    - **In service:** tick or untick the checkbox of any element. Taking a bus out of service also takes out its loads, generators, shunts and transformers, but they keep their own checkboxes, so they come back with the bus. Its lines stay in service, open at that end, by default (Settings → Network model; see Modelling).
-   - **Names** must be different within a table, because results, Compare and Costs find elements by name. A name that is already used is refused, with a message.
+   - **Names** must be different within a table, because results and Compare find elements by name. A name that is already used is refused, with a message.
    - **Add** opens a dialog with the columns of the table. The values start from the selected row, or from typical defaults.
    - **Delete** (or the Delete key) removes the selected elements after asking. Deleting a bus also deletes everything attached to it, and the question lists it all.
    - **Bus type:** the tables list physical elements, and the type of each bus follows from them. *Bus Type Override* (`bus_type_override`, next to *Bus Type* in the Node table) sets the type of a bus to slack, pv or pq instead. *Bus Type* is the type written in the case file; the type used in a run is in the results. *Node Type* (`node_type`) is pandapower's kind of bus, shown as a word ("busbar" for "b"; the file keeps the letter). It doesn't affect the power flow.
@@ -69,21 +69,24 @@ python main.py
    - **Pop out**, next to Save in the toolbar of every plot, moves the plot to its own window, together with the choices that belong to it. It still follows every run there. *Put back*, Esc or closing the window returns it.
 5. **Load sweep** raises all the loads together, step by step, until the power flow has no solution.
    - The generators grow with the loads and keep to their Q limits, unless the boxes are unticked. The steps get smaller near the largest load, which is found to within 0.001.
+   - The summary also gives the load at which the slack, or the first generator, reaches its P limit (dashed red in the PV curves). Past it the equations still have a solution, but the dispatch isn't possible, so this is often the limit that counts.
    - **PV curves:** |V| of the ticked buses against the load. The critical buses are ticked to begin with. Dotted lines show where generators reach a Q limit.
    - **Closeness to collapse:** the reactive power reserve, σmin, and at each load an estimate of where the trouble starts: where the Q reserve is used up (blue, while reserve is left) or where the nose is (orange, from σmin²). They are different things: the reserve runs out before the nose (see Modelling).
    - *Keep as reference* keeps the curves as dashed lines, to see what a change of the case does. *Save table* saves every point with |V| of every bus (Excel or CSV).
    - **Under each outage:** the same sweep, once without any outage and then with each line or transformer (or generator) out of service in turn. The smallest of the largest loads is the **N−1 load limit**: up to there, the network has a solution after any one of these outages. The bars show the worst outages, starting at the first load scale, so their length is the margin. Red: no solution even at the first scale, so load would have to be cut. Orange: less than 5% margin. WECC's criterion TPL-001-WECC-CRT-4 (WR3, part 3.3) asks for a positive reactive power margin at 105% of the forecasted peak load for P0–P1 events, so a solution at 105% is the least it needs. The margins are measured from the first load scale of the sweep, taken as the peak load. An outage that cuts off buses with load is marked *Load cut off* and left out of the limit and the bars, because no load level avoids it. The table lists every outage with its largest load, the change from no outage, the lowest |V| there, the generators that reach a Q limit just past it, and the buses cut off. *Sweep this outage* (or a double-click) runs the full sweep with that element out and shows its PV curves, with the ones without any outage dashed. On the development PC it takes about 3 s for IEEE 30, 30 s for IEEE 118 and 2 minutes for IEEE 300 (without Q limits).
 6. **N−1 sweep** takes every line, transformer or generator out in turn and solves the case again with the same settings.
-   - The worst outages come first: no solution, then part of the network cut off (with the load lost), then new voltage violations and overloads. "New" means that the base case doesn't have them.
+   - The worst outages come first: no solution, then part of the network cut off (with the load lost), then new voltage violations, overloads and a slack outside its P limits. "New" means that the base case doesn't have them.
    - Select an outage to read which buses and branches are outside their limits. *Compare with base case* shows it on the Compare page. *Save table* saves the whole table as an Excel workbook or a CSV file.
    - The summary says **Out of date** when the case was edited after the sweep, or when the solver settings are no longer the ones it was run with (the note goes away if they are put back). The Load sweep page does the same, for the settings it uses (not Loads × or Q limits, which it sets itself).
 7. **Compare** puts results side by side.
-   - *Keep the latest run as…* stores a run under a name, together with its case. Change the case, run it again, and compare.
-   - **Totals** shows the main numbers of every version, with the settings they depend on (Q limits, voltage limits, load scale), so that versions run differently aren't compared by mistake. The other tabs compare version A with version B: the voltage profile, the buses, and the lines and transformers.
-   - *Go back to version B* makes the case of that version the open case again.
-   - **Costs** compares every version with A: the investment it takes, the losses it saves (MW, MWh a year and money), the annuity, the simple payback and the net present value, and the change in voltage violations, overloads and lowest |V|. *Work out N−1 load limits* runs *Under each outage* (with the settings of the Load sweep page) for every version, and adds the N−1 load limit gained in MW and the investment per MW gained. The investment is worked out from what a version has more than A: new lines (per km), new or larger transformers (per MVA), capacitors and reactors (per MVAr), and generators (per MW); set-points, taps and switching cost nothing. The list under the table shows every difference; double-click a cost to type another. The prices and unit costs (*Prices and unit costs…*) start as placeholders and are remembered. In the IEEE cases every line is 1 km long (its per-km values are the whole line), so the cost per km is the cost of a line there.
+   - *Keep the latest run as…* stores a run under a name, together with its case. Change the case, run it again, and compare. There is no limit on the number of versions. A run without a solution can be kept too: Totals then gives the reason.
+   - Opening another case, or starting a new one, asks whether to keep the versions. So a scenario saved as its own file can be opened and compared with the earlier ones.
+   - The versions are saved each time they change, in the user's application data folder. After the program was closed, the Compare page offers to bring the versions of the last time back (*Bring them back*).
+   - A name that is already used is replaced only after asking. Versions made by the program ("Before", "Line 3 out") get a number instead, such as "Before (2)".
+   - **Totals** shows the main numbers of every version, with the settings they depend on (Q limits, voltage limits, load scale), so that versions run differently aren't compared by mistake. *Save table* saves it as an Excel workbook or a CSV file, with the numbers as numbers and the bus or branch they belong to in rows of their own. The other tabs compare version A with version B: the voltage profile, the buses, and the lines and transformers.
+   - *Go back to version B* makes the case of that version the open case again and puts the solver settings of its run back, so F5 gives the same result.
 8. **File → Save report** (Ctrl+P) saves the results as one HTML file, which opens in a browser and can be printed to PDF. **File → Save results** (Ctrl+E) saves the result tables for other programs: as one Excel workbook (sheets Summary, Buses, Branches, Convergence, Ybus, Messages) or as one CSV file per table (`name_buses.csv`, ...). Ybus is listed as its nonzero elements, one per row (`row_bus_id, row_bus_name, column_bus_id, column_bus_name, real, imaginary`), the same columns as NovaSIM's export, so the two can be compared directly.
-9. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. With Q limits on, a run whose PV↔PQ switching did not settle shows an amber CONVERGED · Q LIMITS UNSETTLED: the equations are solved, but some generator is still outside its Q limit, so it isn't a valid operating point. The Summary tile and the report say so too. A red alarm next to it shows the number of voltage violations and overloaded branches.
+9. The **status line** at the bottom left shows CONVERGED (green) or NOT CONVERGED (red), with the iterations, max mismatch and time. With Q limits on, a run whose PV↔PQ switching did not settle shows an amber CONVERGED · Q LIMITS UNSETTLED: the equations are solved, but some generator is still outside its Q limit, so it isn't a valid operating point. The Summary tile and the report say so too. A red alarm next to it shows the number of voltage violations and overloaded branches, and SLACK P LIMIT when a slack is outside its P limits.
 10. **Settings** on the top bar (Ctrl+,), remembered between sessions:
     - *View:* light or dark mode (also Ctrl+D at any time), and the window font size (Small, Medium, Large, Extra large). Saved plots and reports always have a white background.
     - *Units:* kV or V, MW or kW, MVAr or kVAr, MVA or kVA, kA or A for the case data (the tables and the Add dialog; values are typed in these units too), and p.u. or kV, MW or kW, MVAr or kVAr for the Buses and Branches results. Files are always saved in the course's units.
@@ -109,8 +112,8 @@ python main.py
 | `load_sweep.py` | `run_sweep`: the load sweep. `collapse_outlook`: where the collapse would be expected |
 | `outage_limits.py` | `run_outage_limits`: the largest load under each outage, and the N−1 load limit |
 | `stability.py` | `voltage_stability`: smallest singular value of the Jacobian, and the critical buses. `determinant_sign`, `lower_branch`: which part of the PV curve a solution is on |
-| `compare.py` | `compare_buses`, `compare_branches`, `totals_table`: two or more results side by side. `with_injection`, `amount_to_reach`: testing a capacitor or an injection at a bus |
-| `costs.py` | `investment_items`: what one version has more than another, and its cost. `cost_rows`: savings, payback, NPV and N−1 load limit gained. `CostInputs`: prices and unit costs |
+| `compare.py` | `compare_buses`, `compare_branches`, `totals_table`, `totals_for_file`: two or more results side by side. `with_injection`, `amount_to_reach`: testing a capacitor or an injection at a bus |
+| `versions_file.py` | `save_versions`, `read_versions`, `solve_again`: the versions of the Compare page in a file, for the next time |
 | `report.py` | `save_report`: the HTML report |
 | `export.py` | `save_results`: the result tables (and Ybus) as an Excel workbook or CSV files. `save_table`: one table |
 | `main.py` | Starts the program |
@@ -118,6 +121,7 @@ python main.py
 | `ui/main_window.py` | Main window (PySide6) |
 | `ui/add_dialog.py` | Dialog for adding an element |
 | `ui/table_model.py` | Shows a DataFrame in a sortable, copyable, editable table |
+| `ui/number_fields.py` | A double-click in a number field selects the whole number, not only the digits after the point |
 | `ui/messages_panel.py` | Messages panel |
 | `ui/plots.py` | \|V\| and angle profile plots |
 | `ui/popout.py` | The windows of the plots that are popped out |
@@ -131,7 +135,6 @@ python main.py
 | `ui/theme.py` | Colours, stylesheet and font size of the whole program |
 | `ui/labels.py` | Names, units and tooltips of the case data columns |
 | `ui/settings_dialog.py` | Settings (font size, units, decimal places, new case) |
-| `ui/costs_panel.py` | Costs tab of the Compare page |
 | `ui/manual.py` | The User's Manual window (contents, search, Save as PDF) |
 | `manual/user_manual.md`, `manual/images/` | The User's Manual |
 
@@ -176,6 +179,8 @@ All quantities are converted to per unit:
 Several slack buses in one island are allowed, with a warning. Each one holds its own |V| and angle.
 
 **Generator Q limits** (optional): after a solution, a PV bus whose generators are outside their Q limits becomes a PQ bus with Q fixed at that limit. It goes back to PV if its voltage passes the set-point again (|V| above it at Qmax, below it at Qmin). The network is solved again after each change until nothing switches. The slack is never limited.
+
+**P limits:** the P of a generator is an input, and a value outside `min_p_mw`–`max_p_mw` gives a warning. The P of the slack is a result, because the slack balances the network. After every run it is compared with the sum of the limits of the external grids and generators in service at its bus (`check_slack_p` in `engine.py`), and a slack outside them gives a warning. The solution is not changed. The N−1 sweep makes the same check for every outage. The load sweep halves the step in which the slack passes its limit until the load scale is known to within 0.001 (`find_slack_limit` in `load_sweep.py`); a generator whose P grows with the load reaches its limit at limit / P (`find_generator_limit`). *Under each outage* looks only for a solution, not at P limits.
 
 **Newton–Raphson:**
 - The unknowns are the voltage angles of all non-slack buses and the voltage magnitudes of the PQ buses.

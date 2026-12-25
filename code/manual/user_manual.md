@@ -2,7 +2,7 @@
 
 EE471 Power System Analysis I term project, METU, December 2026.
 
-This manual describes every part of PowerFlow IQ: how to open and edit a case, run a power flow, read the results, use the studies (N−1 sweep, load sweep, outage limits, costs), and what the models and equations are. Press **F1** in the program to open it at the page you are on. **Ctrl+F** searches, and **Save as PDF…** makes a copy to print or keep on a phone.
+This manual describes every part of PowerFlow IQ: how to open and edit a case, run a power flow, read the results, use the studies (N−1 sweep, load sweep, outage limits), and what the models and equations are. Press **F1** in the program to open it at the page you are on. **Ctrl+F** searches, and **Save as PDF…** makes a copy to print or keep on a phone.
 
 ## 1 Introduction
 
@@ -21,7 +21,7 @@ On top of a single power flow it can:
 - raise the load step by step until there is no solution (**load sweep**, PV curves, closeness to collapse)
 - find the largest load the network can carry after any single outage (**N−1 load limit**)
 - show where an injection of P or Q helps most (**Where to act**, **Sensitivity**)
-- keep versions of a case and compare them, including the **cost** of an investment and what it saves
+- keep versions of a case and compare them
 
 Networks split into islands, with several slack buses, or with buses out of service are solved too.
 
@@ -48,7 +48,7 @@ Networks split into islands, with several slack buses, or with buses out of serv
 2. **Newton–Raphson Solver:** tolerance, iterations, voltage limits, load scale and options, and **Run power flow (F5)**.
 3. **Pages:** Results, Load sweep, N−1 sweep and Compare.
 4. **Messages:** every information, warning and error, newest at the bottom.
-5. **Status line:** CONVERGED (green), CONVERGED · Q LIMITS UNSETTLED (amber) or NOT CONVERGED (red), iterations, max mismatch and time; a red alarm with the number of voltage violations and overloads; OUT OF DATE (orange) when the results no longer match the case or the settings.
+5. **Status line:** CONVERGED (green), CONVERGED · Q LIMITS UNSETTLED (amber) or NOT CONVERGED (red), iterations, max mismatch and time; a red alarm with the number of voltage violations and overloads, and SLACK P LIMIT when the slack is outside its P limits; OUT OF DATE (orange) when the results no longer match the case or the settings.
 6. **Top bar:** File, **Settings** and **User's Manual**.
 
 The splitters between the parts can be dragged.
@@ -87,27 +87,24 @@ Open its table's tab and press **Add…**. The values start from the selected ro
 Results → **Where to act**. Choose the goal (e.g. *Raise a voltage* and the bus, or *Reduce the P losses*) and *with Q*. The bars show the best buses. Select a bus, press **Find exact amount** to get the size that just reaches the limit, then **Test it** to see the result on the Compare page. The open case doesn't change.
 
 ### 3.8 …see what a change does?
-Run the case, Compare → **Keep the latest run as…** ("Base case"). Make the change, press F5, and keep it again. Compare A = Base case with B = the new version: Totals, Voltage profile, Buses, Lines and transformers, and Costs.
+Run the case, Compare → **Keep the latest run as…** ("Base case"). Make the change, press F5, and keep it again (also when it has no solution). Compare A = Base case with B = the new version: Totals, Voltage profile, Buses, and Lines and transformers.
 
 ### 3.9 …check N−1 security?
 **N−1 sweep** page → tick Lines, Transformers (and Generators) → **Run N−1 sweep**. The worst outages come first. Select one to read which buses and branches go outside their limits.
 
 ### 3.10 …find how much more load the network can carry?
-**Load sweep** page → **Run load sweep**. The headline gives the largest load (loads × and MW), the lowest |V| there and the critical buses. **Under each outage** gives the largest load after any single outage, the **N−1 load limit**.
+**Load sweep** page → **Run load sweep**. The headline gives the largest load (loads × and MW), the lowest |V| there and the critical buses, and the load at which the slack or a generator reaches its P limit, which often comes first. **Under each outage** gives the largest load after any single outage, the **N−1 load limit**.
 
-### 3.11 …compare the cost of two solutions?
-Keep the base case and each solution as versions (3.8). Compare → **Costs**. Set the prices once with **Prices and unit costs…**. Press **Work out N−1 load limits** to add the load each solution makes possible.
-
-### 3.12 …save plots for slides?
+### 3.11 …save plots for slides?
 Use the disk icon above any plot: PNG, PDF or SVG at 200 dpi. Saved plots are always light, even in dark mode.
 
-### 3.13 …save results for Excel, MATLAB or NovaSIM?
+### 3.12 …save results for Excel, MATLAB or NovaSIM?
 **File → Save results** (Ctrl+E): one Excel workbook, or one CSV file per table. The Ybus sheet uses NovaSIM's columns. Tables on the study pages have their own **Save table…** button.
 
-### 3.14 …make a report?
+### 3.13 …make a report?
 **File → Save report** (Ctrl+P): one HTML file with the settings, summary, bus and branch tables, plots and messages. Open it in a browser and print it to PDF if needed.
 
-### 3.15 …show values in kW, kV or with more decimals?
+### 3.14 …show values in kW, kV or with more decimals?
 **Settings → Units** and **Settings → Number format**. Files are always saved in the course's units.
 
 ## 4 Cases and files
@@ -131,7 +128,8 @@ The status line shows the base power and frequency of the open case. The IEEE ca
 | The case | File → Save case as (Ctrl+S) | JSON or Excel, the course's format. The reference results (`Result_...` tables) are left out of an edited case. |
 | A report | File → Save report (Ctrl+P) | One HTML file with the plots inside. |
 | All result tables | File → Save results (Ctrl+E) | One Excel workbook (Summary, Buses, Branches, Convergence, Ybus, Messages), or one CSV file per table. |
-| One study table | Save table… on the N−1, Load sweep and Costs tabs | Excel or CSV. |
+| One study table | Save table… on the N−1 sweep and Load sweep pages | Excel or CSV. |
+| The scenarios side by side | Compare → Totals → Save table… | Excel or CSV. |
 | A plot | The disk icon above it | PNG, PDF or SVG, always light. |
 
 If Windows says the file is in use, close it in Excel and save again.
@@ -165,7 +163,7 @@ If Windows says the file is in use, close it in Excel and save again.
 
 - **Add…** (under the tables) opens a dialog with every column. The values start from the selected row, or from typical defaults. A new line or transformer starts between two different buses; the rated voltages of a new shunt or transformer follow the buses chosen.
 - **Delete** (or the Delete key) removes the selected elements after asking. Deleting a bus deletes everything connected to it, and the question lists it all.
-- **Names** must be different within a table (results, Compare and Costs find elements by name): typing a name that is already used is refused, with a message.
+- **Names** must be different within a table (results and Compare find elements by name): typing a name that is already used is refused, with a message.
 
 ### 5.3 In service
 
@@ -214,8 +212,8 @@ Units follow Settings → Units; the table shows the default ones.
 | Node | `node` | – | Bus the element is connected to. |
 | Voltage Setpoint | `vm_pu` | p.u. | Voltage magnitude set-point. |
 | Angle Setpoint | `va_degree` | deg | Voltage angle set-point of the slack (reference angle; not necessarily 0). |
-| Min. P | `min_p_mw` | MW | Active power limit. |
-| Max. P | `max_p_mw` | MW | Active power limit. |
+| Min. P | `min_p_mw` | MW | Active power limit. A run warns when the slack supplies less. |
+| Max. P | `max_p_mw` | MW | Active power limit. A run warns when the slack supplies more. |
 | Min. Q | `min_q_mvar` | MVAr | Reactive power limit (used when generator Q limits are enforced). |
 | Max. Q | `max_q_mvar` | MVAr | Reactive power limit (used when generator Q limits are enforced). |
 | Name | `name` | – | Name of the element; different from the others in the table. |
@@ -312,7 +310,7 @@ In the IEEE cases every line is 1 km long, so the per-km values are those of the
 
 ## 6 Solver settings
 
-The box at the top right. Every run uses what it shows; a change after a run turns on **OUT OF DATE**, with the reason in its tooltip, until the next run (putting the value back turns it off).
+The box at the top right. Every run uses what it shows; a change after a run turns on **OUT OF DATE**, with the reason in its tooltip, until the next run (putting the value back turns it off). A double-click in a number field selects the whole number, so the new one can be typed straight away.
 
 | Setting | Meaning |
 |---|---|
@@ -333,7 +331,7 @@ After the run:
 
 - **CONVERGED** (green) or **NOT CONVERGED** / **NOT SOLVED** (red), with iterations, max mismatch and time
 - **CONVERGED · Q LIMITS UNSETTLED** (amber), with Q limits on: the equations are solved, but buses kept switching between PV and PQ, so some generator is still outside its Q limit. It is not a valid operating point; the Summary tile and the report say so too.
-- a red alarm with the number of voltage violations and overloads, if there are any
+- a red alarm with the number of voltage violations and overloads, and SLACK P LIMIT when the slack is outside its P limits, if there are any
 - every message of the run in Messages; errors also open a window
 - the Results page filled in
 
@@ -418,7 +416,7 @@ The headline gives the **largest load** (loads × and MW), the lowest \|V\| ther
 
 ### 9.1 PV curves
 
-\|V\| of the ticked buses against the load scale (bottom axis) and the total load in MW (top axis). The critical buses are ticked to begin with; tick others in the list on the right. A red line marks the largest load; dotted lines mark where generators reach a Q limit.
+\|V\| of the ticked buses against the load scale (bottom axis) and the total load in MW (top axis). The critical buses are ticked to begin with; tick others in the list on the right. A red line marks the largest load, and a dashed red one the first P limit reached (9.5); dotted lines mark where generators reach a Q limit.
 
 ### 9.2 Closeness to collapse
 
@@ -430,7 +428,7 @@ Three indicators against the load scale:
 
 ### 9.3 Table
 
-Every point of the sweep: load scale, load (MW), iterations, σmin, reserve, losses, the lowest \|V\| and where, and the generators at a Q limit. **Save table…** saves it with \|V\| of every bus.
+Every point of the sweep: load scale, load (MW), iterations, σmin, reserve, losses, the P of the slack and the limit it has passed, the lowest \|V\| and where, and the generators at a Q limit. **Save table…** saves it with \|V\| of every bus.
 
 ### 9.4 Under each outage
 
@@ -449,6 +447,15 @@ The bars show the worst outages, each from the first load scale, so their length
 
 Time on the development PC (with Q limits where they have a solution): about 3 s for IEEE 30, 30 s for IEEE 118 and 2 minutes for IEEE 300 (without Q limits). **Stop** keeps what is done so far.
 
+### 9.5 P limits
+
+The largest load is where the power flow stops having a solution. The slack or a generator often reaches its P limit before that. The headline gives the load scale of both:
+
+- **the slack:** the largest load scale (to 0.001) at which its P is still inside Min. P – Max. P
+- **the generators:** with **Generators too**, their P grows with the load, so each one reaches Max. P at Max. P / P. The first one is named.
+
+Past a P limit the equations still have a solution, but this dispatch isn't possible: other generators would have to supply more. *Under each outage* looks only for a solution, not at P limits.
+
 ## 10 N−1 sweep
 
 Takes every line, transformer (and generator, if ticked) out in turn and solves the case again with the same settings.
@@ -457,8 +464,10 @@ Takes every line, transformer (and generator, if ticked) out in turn and solves 
 |---|---|
 | No solution | Newton–Raphson finds no solution without this element. |
 | Part cut off | Some buses lose their supply; the table gives how many and the load lost. |
-| New problems | Voltage violations or overloads that the base case doesn't have. |
-| OK | Nothing new outside its limits. |
+| New problems | Voltage violations, overloads or a slack outside its P limits that the base case doesn't have. |
+| OK | Nothing new outside its limits. What the base case already has isn't counted. |
+
+**Slack P (MW)** and **Slack P limit** in the table show what the slack supplies after the outage, and the limit it has passed. This matters most for generators: the slack replaces all of the lost P.
 
 The worst outages come first. **Show only outages with problems** hides the OK ones. Select an outage to read, below the table, which buses and branches go outside their limits. **Compare with base case** puts it on the Compare page (it runs in the background). **Save table…** saves the table.
 
@@ -468,39 +477,18 @@ The headline starts with **Out of date** when the case was edited after the swee
 
 ### 11.1 Versions
 
-**Keep the latest run as…** stores the last result under a name, together with its case and settings. The latest run is always there as "Latest run". Choose **A** and **B** at the top. **Go back to version B** makes B's case the open case again; **Forget version B** removes it. Opening another case forgets the versions.
+**Keep the latest run as…** stores the last result under a name, together with its case and settings. The latest run is always there as "Latest run". Choose **A** and **B** at the top. **Go back to version B** makes B's case the open case again and puts the solver settings of its run back (loads ×, Q limits, voltage limits, tolerance and so on), so F5 gives the same result; **Forget version B** removes it.
+
+- There is no limit on the number of versions. If the name is already used, the program asks whether to replace that version. The versions it makes itself ("Before", "N−1 base case", "Line 3 out") never replace a different one: they get a number, such as "Before (2)".
+- A run without a solution can be kept too. Totals gives the reason; the other tabs need two versions that converged.
+- Opening another case, or starting a new one, asks whether to keep the versions. **Keep** lets you open a scenario that was saved as its own file and compare it with the earlier ones. Buses and branches are matched by name, so this makes sense only for versions of the same network.
+- The versions are saved every time they change. When the program is opened again, the Compare page offers them: **Bring them back** solves them again and puts them on the page; **Hide** puts the offer away until the next start. Only the versions of the last time are offered, so bring them back before you keep new ones.
 
 ### 11.2 Totals, Voltage profile, Buses, Lines and transformers
 
-- **Totals:** the main numbers of every version side by side, with the settings they depend on (Q limits, voltage limits, load scale), so that versions run differently aren't compared by mistake.
+- **Totals:** the main numbers of every version side by side, with the settings they depend on (Q limits, voltage limits, load scale), so that versions run differently aren't compared by mistake. A slack outside its P limits shows the limit next to its P. **Save table…** saves the totals of every version as an Excel workbook or a CSV file: numbers are saved as numbers, and the bus or branch they belong to has a row of its own.
 - **Voltage profile:** \|V\| of A (grey) and B (blue) with the limits, and the change B − A below. Hover to read a bus.
 - **Buses** and **Lines and transformers:** A, B and the change for every bus and branch. **Hide what didn't change** shows only the differences.
-
-### 11.3 Costs tab
-
-Compares every version with A: what it costs and what it gives back.
-
-- **Investment** is worked out from what the version has more than A:
-
-| Change | Cost |
-|---|---|
-| New line | Length × cost per km |
-| New or larger transformer | Rated Apparent Power (or its increase) × cost per MVA |
-| New or larger capacitor or reactor | \|Reactive Power per Section\| × Sections (or the increase) × cost per MVAr |
-| New or larger generator | Max. P (or its increase) × cost per MW |
-| Set-points, taps, dispatch, switching, loads | Nothing (operation, not investment); listed so every difference is seen |
-
-  The list under the table shows every difference. **Double-click a cost** to type another (e.g. a fixed cost per substation bay). A P injection tested from Where to act is a negative load, so it costs nothing until a cost is typed.
-
-- **Losses saved:** in MW, in MWh a year (× hours × loss factor) and in money (× energy price).
-- **Investment per year (annuity)**, **Simple payback** and **NPV** over the lifetime at the discount rate (14.13).
-- Voltage violations, overloads and lowest \|V\|, A → version.
-- **Work out N−1 load limits** runs *Under each outage* for every version with the settings of the Load sweep page (in the background, with Stop), and adds the N−1 load limit, the load gained in MW and the investment per MW gained.
-- A **Note** appears when the load differs between A and the version: then part of the loss change comes from the load.
-
-**Prices and unit costs…** opens the inputs: currency, energy price, hours per year, loss factor, discount rate, lifetime, and the unit costs. They start as placeholders (60 $/MWh, 8 %, 30 years, 400,000 $/km, 20,000 $/MVA, 15,000 $/MVAr, 1,000,000 $/MW); change them to the figures given, and they are remembered. **Placeholders again** restores them. The one line above the table shows the values in use. **Save table…** saves the comparison.
-
-Loss factor: average losses over the year ÷ the losses of the solved case. 1 if the case load lasts all year; about 0.2–0.5 if the case is the peak load.
 
 ## 12 Settings
 
@@ -536,7 +524,10 @@ Every message has a level, shown by its icon: **info** (blue icon, normal text),
 | … can't hold the voltage set-point because of a Q limit | With Q limits, these PV buses became PQ at a limit. | Normal under heavy load; more reactive support is needed there. |
 | The Q limits did not settle | Buses kept switching between PV and PQ. | There may be no operating point with these limits and this load. |
 | The slack is outside its Q limits | The slack has to balance the network, so it isn't limited. | Information. |
+| The slack at … supplies … MW, above (or below) its limit | The slack has to supply more P than Max. P, or less than Min. P. The equations are solved, but the network can't run like this. | Move generation to or from the other generators, or change the load. |
 | This solution is probably not the normal operating point | \|V\| below 0.5 p.u., more than 90° across a branch, or the lower part of the PV curve (det J has the other sign than at the flat start). | Check the data and the load level. |
+| P limits: the slack at … reaches its limit … at loads × … | Load sweep: from this load scale on, the dispatch isn't possible. | Share the load growth among the other generators (their Active Power), or reinforce. |
+| The Compare page can bring back … versions | Versions were kept the last time the program was open. | Compare → Bring them back. |
 | … loaded above 100% | Overloaded branches. | See the Branches tab. |
 | Overvoltage / Undervoltage at … | Buses outside their limits. | See the Buses tab and Where to act. |
 | The Jacobian is singular at the starting voltages | Newton–Raphson can't start. | Check line and transformer impedances (zero or huge). |
@@ -666,6 +657,8 @@ then θ ← θ + Δθ and |V| ← |V| + Δ|V|. It stops when the largest |ΔP| o
 
 After a solution, a PV bus whose generators need more than Max. Q (less than Min. Q) becomes PQ with Q fixed at that limit, and the network is solved again from the voltages it has. A PQ bus at Max. Q goes back to PV if its |V| rises above the set-point (at Min. Q, if it falls below). This repeats until nothing switches (a bus may go back at most 3 times; at most 30 solves). The slack is never limited.
 
+**P of the slack:** it is a result, P_slack = Σ load + losses − Σ other generation. After every run it is compared with the sum of Min. P and of Max. P of the external grids and generators in service at the slack bus. Outside them there is a warning; the solution doesn't change. The N−1 sweep makes the same check after every outage, and the load sweep finds the load scale at which the limit is reached (9.5).
+
 ### 14.9 Losses, flows and loading
 
 ```
@@ -691,21 +684,6 @@ When an outage leaves every bus connected, the bus types and injections stay the
 ### 14.12 Sensitivities
 
 At the solution, `[Δθ; Δ|V|] = J⁻¹ · [ΔP; ΔQ]`. The blocks of J⁻¹ give ∂θ/∂P, ∂|V|/∂P and ∂|V|/∂Q without extra power flows. For one quantity y (a voltage, the losses, a loading), the effect of every injection is `gᵀ · J⁻¹`, where g holds the derivatives of y with respect to θ and |V|: one solve with Jᵀ. Buses are grouped by the electrical distance −log(a_ij · a_ji), with a_ij = S_ij / S_jj.
-
-### 14.13 Costs
-
-```
-Losses saved (MW)       ΔP = P_loss,A − P_loss,B
-Energy saved (MWh/year) E = ΔP · hours · loss factor
-Saving per year         S = E · energy price
-Annuity factor          AF = (1 − (1 + r)^−n) / r      (= n when r = 0)
-Investment per year     I / AF
-Simple payback          I / S   (years)
-NPV                     S · AF − I
-N−1 load limit gained   (λ_B − λ_A) · load at loads × 1   (MW)
-```
-
-r is the discount rate, n the lifetime in years, I the investment.
 
 ## 15 Troubleshooting
 
@@ -777,6 +755,3 @@ On the test computer IEEE 300 takes about 20 ms in total; the solve itself about
 | Nose (of the PV curve) | The largest load with a solution. |
 | N−1 | The network after any single outage. |
 | N−1 load limit | The largest load scale with a solution after every single outage. |
-| Loss factor | Average losses over a year ÷ the losses at the case's load. |
-| Annuity | The yearly amount equal in value to the investment over its lifetime. |
-| NPV | Net present value: discounted savings minus the investment. |

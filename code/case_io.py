@@ -158,6 +158,19 @@ def tables_to_save(tables, keep_results):
     return saved
 
 
+def as_columns(tables):
+    """Tables as JSON can hold them: {table: {column: [values]}}, the course's format."""
+    data = {}
+    for name, df in tables.items():
+        columns = {}
+        for column in df.columns:
+            values = df[column].tolist()          # plain Python numbers, which json can write
+            # JSON has no NaN, so an empty cell is written as null
+            columns[column] = [None if isinstance(v, float) and math.isnan(v) else v for v in values]
+        data[name] = columns
+    return data
+
+
 def save_case(tables, path, keep_results=False):
     """Write a case in the same format as the course's cases: JSON, or an Excel workbook if the
     file name ends in .xlsx."""
@@ -165,14 +178,7 @@ def save_case(tables, path, keep_results=False):
     if path.suffix.lower() == ".xlsx":
         save_excel(tables_to_save(tables, keep_results), path)
         return
-    data = {}
-    for name, df in tables_to_save(tables, keep_results).items():
-        columns = {}
-        for column in df.columns:
-            values = df[column].tolist()          # plain Python numbers, which json can write
-            # JSON has no NaN, so an empty cell is written as null
-            columns[column] = [None if isinstance(v, float) and math.isnan(v) else v for v in values]
-        data[name] = columns
+    data = as_columns(tables_to_save(tables, keep_results))
     text = json.dumps(data, indent=2, allow_nan=False, ensure_ascii=False)
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)

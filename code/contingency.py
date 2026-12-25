@@ -5,7 +5,8 @@ goes wrong.
     n.table          one row per outage, the worst first
     n.details        for every row of the table: the buses and branches outside their limits
 
-"New" problems are the ones that are not there in the base case (the case as it is).
+"New" problems are the ones that are not there in the base case (the case as it is): voltages outside
+their limits, overloads, and a slack outside its P limits.
 """
 
 from dataclasses import dataclass, field
@@ -17,10 +18,11 @@ import scipy.sparse as sp
 from scipy.sparse.csgraph import connected_components
 
 from checks import name_list
-from engine import (LIMIT_MARGIN_PU, MAX_LOADING_PERCENT, Message, PowerFlowResult, plural, run_power_flow)
-from network import branch_ends, start_angles
+from engine import (LIMIT_MARGIN_PU, MAX_LOADING_PERCENT, Message, PowerFlowResult, outside_p_limits, plural,
+                    run_power_flow, source_p_limits)
+from network import branch_ends, bus_loads, start_angles
 from results import branch_flows
-from solver import ZERO_VOLTAGE, newton_raphson, newton_raphson_q_limits
+from solver import ZERO_VOLTAGE, newton_raphson, newton_raphson_q_limits, power_injections
 from topology import is_on, service_flags
 
 KINDS = ("Line", "Transformer", "Generator")
@@ -59,7 +61,7 @@ def solve_without_branch(net, branch):
 
     Only for a branch whose outage leaves every bus connected: then the bus types and the
     injections stay the same, and only the four stamps of the branch have to leave Ybus.
-    Returns |V| (pu) and the angles (rad), in the order of the Node table.
+    Returns |V| (pu), the angles (rad) and the P injected (pu), in the order of the Node table.
     """
     position = {k: a for a, k in enumerate(net.on)}          # bus number -> row in net.Ybus
     i, j = position[branch.i], position[branch.j]
@@ -88,9 +90,10 @@ def solve_without_branch(net, branch):
         except np.linalg.LinAlgError:
             continue
         if converged and np.abs(V_mag).min() > ZERO_VOLTAGE:
-            vm, va = np.full(len(net.idx), np.nan), np.full(len(net.idx), np.nan)
+            vm, va, p = (np.full(len(net.idx), np.nan) for _ in range(3))
             vm[net.on], va[net.on] = np.abs(V_mag), np.angle(V_mag * np.exp(1j * V_ang))
-            return vm, va
+            p[net.on] = power_injections(Ybus, V_mag, V_ang)[0]
+            return vm, va, p
     return None
 
 
@@ -128,6 +131,11 @@ def run_n1(tables, settings, kinds=("Line", "Transformer"), progress=None):
     for ld in net.tables["Load"].itertuples():
         if is_on(ld) and ld.p_mw > 0:
             load_mw[net.idx[ld.node]] += ld.p_mw
+    # The slack: with a branch out, its limits and the loads at its bus stay those of the base case
+    P_load = bus_loads(net.tables, net.idx)[0]
+    slack_limits = {k: source_p_limits(net.tables, net.idx, k)
+                    for k, kind in zip(net.on, net.start_types) if kind == "slack"}
+    base_slack = {(bus, side) for bus, _, side, _ in base.slack_p_outside}
     outages = outages_of(base, tables, kinds)
     result.n_outages = len(outages)
 
@@ -142,11 +150,15 @@ def run_n1(tables, settings, kinds=("Line", "Transformer"), progress=None):
         else:
             buses, whole = (element["node"], ""), False
 
-        vm, loading, loss = None, None, np.nan
+        vm, loading, loss, slack_p, slack_outside = None, None, np.nan, np.nan, []
         if whole:
             solution = solve_without_branch(net, branch)
             if solution is not None:
-                vm, va = solution
+                vm, va, p = solution
+                supplied = {k: float((p[k] + P_load[k]) * base.base_mva) for k in slack_limits}     # MW
+                slack_p = sum(supplied.values())
+                slack_outside = [found for k, limits in slack_limits.items()
+                                 if (found := outside_p_limits(base.bus_names[k], supplied[k], limits))]
                 flows = branch_flows(net.tables, net.idx, rest, vm, va)
                 loading, loss = flows["loading_percent"].to_numpy(), flows["p_loss_mw"].sum()
         else:
@@ -157,9 +169,11 @@ def run_n1(tables, settings, kinds=("Line", "Transformer"), progress=None):
             if r.converged and r.q_settled:
                 vm, loading = r.vm_pu, r.branch_flows["loading_percent"].to_numpy()
                 loss = r.p_loss_mw
+                slack_p = sum(p for p, kind in zip(r.p_gen_mw, r.bus_types) if kind == "slack")
+                slack_outside = r.slack_p_outside
 
         info = {"outage": element["name"], "kind": table, "from_bus": buses[0], "to_bus": buses[1]}
-        detail = {"table": table, "row": row, "buses": [], "branches": []}
+        detail = {"table": table, "row": row, "buses": [], "branches": [], "slack": []}
         if vm is None:
             info["result"] = NO_SOLUTION
         else:
@@ -174,12 +188,17 @@ def run_n1(tables, settings, kinds=("Line", "Transformer"), progress=None):
             detail["branches"] = [(base_flows["branch"].iat[b], base_flows["from_bus"].iat[b],
                                    base_flows["to_bus"].iat[b], loading[b], bool(new_branch[b]),
                                    base_flows["loading_percent"].iat[b]) for b in np.flatnonzero(overloaded)]
+            detail["slack"] = [(bus, p, side, limit, (bus, side) not in base_slack)
+                               for bus, p, side, limit in slack_outside]
+            new_slack = sum(new for *_, new in detail["slack"])
             cut_off = np.isnan(vm) & ~np.isnan(base.vm_pu)        # buses that lost their supply
-            n_new = int(new_bus.sum() + new_branch.sum())
+            n_new = int(new_bus.sum() + new_branch.sum()) + new_slack
             info["result"] = CUT_OFF if cut_off.any() else PROBLEMS if n_new else OK
             k_min = int(np.nanargmin(vm))
             info.update(cut_off_buses=int(cut_off.sum()), load_lost_mw=load_mw[cut_off].sum(),
-                        new_violations=int(new_bus.sum()), new_overloads=int(new_branch.sum()),
+                        new_violations=int(new_bus.sum()), new_overloads=int(new_branch.sum()), _new=n_new,
+                        slack_p_mw=slack_p,
+                        slack_limit="; ".join(f"{side} {limit:g} MW at {bus}" for bus, _, side, limit in slack_outside),
                         violations=int((under | over).sum()), overloads=int(overloaded.sum()),
                         vm_min_pu=vm[k_min], vm_min_bus=base.bus_names[k_min], p_loss_mw=loss)
             if np.isfinite(loading).any():
@@ -192,13 +211,14 @@ def run_n1(tables, settings, kinds=("Line", "Transformer"), progress=None):
 
     columns = ["outage", "kind", "from_bus", "to_bus", "result", "cut_off_buses", "load_lost_mw",
                "new_violations", "new_overloads", "vm_min_pu", "vm_min_bus", "max_loading_percent",
-               "max_loading_branch", "violations", "overloads", "p_loss_mw", "detail"]
+               "max_loading_branch", "slack_p_mw", "slack_limit", "violations", "overloads", "p_loss_mw",
+               "_new", "detail"]
     table = pd.DataFrame(rows, columns=columns)
 
     # The worst first: no solution, then part of the network cut off (most load first), then the
     # number of new problems, then the highest loading.
     table["_rank"] = table["result"].map({NO_SOLUTION: 0, CUT_OFF: 1, PROBLEMS: 2, OK: 3})
-    table["_new"] = table["new_violations"].fillna(0) + table["new_overloads"].fillna(0)
+    table["_new"] = table["_new"].fillna(0)
     table = table.sort_values(["_rank", "load_lost_mw", "_new", "max_loading_percent"],
                               ascending=[True, False, False, False], kind="stable").reset_index(drop=True)
     result.details = table.pop("detail").tolist()

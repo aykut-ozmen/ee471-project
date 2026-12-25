@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 from case_io import OPTIONAL_FIELDS, TABLE_FIELDS
 from checks import check_table
 from ui.labels import column as column_label
+from ui.number_fields import select_whole_numbers
 
 ELEMENT_WORDS = {"Node": "bus", "ExternalGrid": "external grid", "Generator": "generator", "Load": "load",
                  "Shunt": "shunt", "Line": "line", "Transformer": "transformer"}
@@ -126,6 +127,7 @@ class AddElementDialog(QDialog):
         layout.addWidget(self.problem_label)
         layout.addWidget(buttons)
         self.resize(500, min(640, 170 + 38 * len(columns)))
+        select_whole_numbers(self)
 
     def _bus_changed(self, column, bus):
         """The rated voltage on this side starts from the base voltage of the bus."""

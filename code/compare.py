@@ -2,17 +2,20 @@
 
     compare_buses(a, b)       |V| and angle of every bus in both, and the change
     compare_branches(a, b)    loading, flow and losses of every line and transformer in both
-    totals_table({...})       the main numbers of any number of versions, side by side
+    totals_table({...})       the main numbers of any number of versions, side by side, as shown
+    totals_for_file({...})    the same for Excel or CSV
 
 a and b are PowerFlowResult objects. Buses and branches are matched by name, so elements may have
 been added or deleted in between. One that is missing on one side has NaN there.
 """
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 
 from case_io import OPTIONAL_FIELDS, TABLE_FIELDS
-from engine import PowerFlowResult, run_power_flow
+from engine import PowerFlowResult, run_power_flow, source_p_limits
 
 
 def compare_buses(a, b):
@@ -102,52 +105,113 @@ def amount_to_reach(tables, settings, result, bus, quantity, measure, target, gu
     return None
 
 
+# The rows of the Totals table, in this order. A row is left out when no version has it.
+TOTAL_ROWS = ["Case", "Status", "Why it has no solution", "Generator Q limits", "Voltage limits", "Load scale",
+              "Load supplied (MW)", "P losses (MW)", "Q losses (MVAr)", "Slack P (MW)", "Slack Q (MVAr)",
+              "Lowest |V| (p.u.)", "Highest |V| (p.u.)", "Overvoltages", "Undervoltages", "Overloaded branches",
+              "Highest loading (%)", "Reactive reserve (MVAr)", "Buses not supplied"]
+
+
+@dataclass
+class Total:
+    """One number (or word) in the Totals table."""
+    text: str                    # as shown in the window
+    value: object = None         # for a file: the number, rounded as it is shown; None: the text itself
+    detail: tuple = None         # for a file: (name of an extra row, what goes in it), e.g. the bus of the lowest |V|
+
+
+def number(value, digits, after="", detail=None):
+    """A Total for a number. after: what is shown behind it, e.g. " at Bus 3"."""
+    return Total(f"{value:.{digits}f}{after}", round(float(value), digits), detail)
+
+
 def totals(result: PowerFlowResult):
-    """The main numbers of one result: {name: (value, text)}. The value is None where a number
-    makes no sense, and the text is what to show."""
+    """The main numbers of one result: {row of TOTAL_ROWS: Total}. A run without a solution has its
+    settings and the reason instead of numbers."""
+    settings = result.settings
+    manual = settings.manual_vmin_pu is not None
+    rows = {
+        "Case": Total(result.case_name),
+        "Status": Total("Converged" if result.converged else "Not converged" if result.mismatch_history else "Not solved"),
+        # The settings that the numbers below depend on, so that two versions compare fairly
+        "Generator Q limits": Total("enforced" if settings.enforce_q_limits else "not enforced"),
+        "Voltage limits": Total(f"{settings.manual_vmin_pu:.3f}–{settings.manual_vmax_pu:.3f} p.u." if manual
+                                else "from the case"),
+        "Load scale": Total(f"× {settings.load_scale:g}", settings.load_scale),
+    }
     if not result.converged:
-        return {"Status": (None, "Not converged" if result.mismatch_history else "Not solved")}
+        errors = [m.text for m in result.messages if m.level == "error"]
+        rows["Why it has no solution"] = Total(result.failure or (errors[0] if errors else ""))
+        return rows
+
     over, under = result.count_violations()
     flows = result.branch_flows
     slack = [k for k, kind in enumerate(result.bus_types) if kind == "slack"]
     low, high = int(np.nanargmin(result.vm_pu)), int(np.nanargmax(result.vm_pu))
-    off = result.bus_types.count("off")
-
-    settings = result.network.settings
-    manual = settings.manual_vmin_pu is not None
-    rows = {
-        "Status": (None, "Converged"),
-        # The settings that the numbers below depend on, so that two versions compare fairly
-        "Generator Q limits": (None, "enforced" if settings.enforce_q_limits else "not enforced"),
-        "Voltage limits": (None, f"{settings.manual_vmin_pu:.3f}–{settings.manual_vmax_pu:.3f} p.u." if manual
-                           else "from the case"),
-        "Load scale": (result.load_scale, f"× {result.load_scale:g}"),
-        "Load supplied (MW)": (result.p_load_mw, f"{result.p_load_mw:.1f}"),
-        "P losses (MW)": (result.p_loss_mw, f"{result.p_loss_mw:.3f}"),
-        "Q losses (MVAr)": (result.q_loss_mvar, f"{result.q_loss_mvar:.3f}"),
-        "Slack P (MW)": (result.p_gen_mw[slack].sum(), f"{result.p_gen_mw[slack].sum():.1f}"),
-        "Slack Q (MVAr)": (result.q_gen_mvar[slack].sum(), f"{result.q_gen_mvar[slack].sum():.1f}"),
-        "Lowest |V| (p.u.)": (result.vm_pu[low], f"{result.vm_pu[low]:.4f} at {result.bus_names[low]}"),
-        "Highest |V| (p.u.)": (result.vm_pu[high], f"{result.vm_pu[high]:.4f} at {result.bus_names[high]}"),
-        "Overvoltages": (over, str(over)),
-        "Undervoltages": (under, str(under)),
-        "Overloaded branches": (result.count_overloads(), str(result.count_overloads())),
-    }
+    outside = result.slack_p_outside
+    limits = ", ".join(f"{limit:g}" for _, _, _, limit in outside)
+    against = "; ".join(f"{side} {limit:g} MW at {bus}" for bus, _, side, limit in outside)
+    if not against:
+        given = [source_p_limits(result.network.tables, result.network.idx, k) for k in slack]
+        against = "within its limits" if all(g is not None and np.isfinite(g).all() for g in given) else "no limits in the case"
+    rows.update({
+        "Load supplied (MW)": number(result.p_load_mw, 1),
+        "P losses (MW)": number(result.p_loss_mw, 3),
+        "Q losses (MVAr)": number(result.q_loss_mvar, 3),
+        "Slack P (MW)": number(result.p_gen_mw[slack].sum(), 1, f" (limit {limits})" if outside else "",
+                               ("Slack P against its limits", against)),
+        "Slack Q (MVAr)": number(result.q_gen_mvar[slack].sum(), 1),
+        "Lowest |V| (p.u.)": number(result.vm_pu[low], 4, f" at {result.bus_names[low]}",
+                                    ("Bus with the lowest |V|", result.bus_names[low])),
+        "Highest |V| (p.u.)": number(result.vm_pu[high], 4, f" at {result.bus_names[high]}",
+                                     ("Bus with the highest |V|", result.bus_names[high])),
+        "Overvoltages": Total(str(over), over),
+        "Undervoltages": Total(str(under), under),
+        "Overloaded branches": Total(str(result.count_overloads()), result.count_overloads()),
+        "Reactive reserve (MVAr)": number(result.q_reserve_mvar, 1),
+        "Buses not supplied": Total(str(result.bus_types.count("off")), result.bus_types.count("off")),
+    })
     if flows["loading_percent"].notna().any():
         top = flows.loc[flows["loading_percent"].idxmax()]
-        rows["Highest loading (%)"] = (top["loading_percent"], f"{top['loading_percent']:.1f} on {top['branch']}")
-    rows["Reactive reserve (MVAr)"] = (result.q_reserve_mvar, f"{result.q_reserve_mvar:.1f}")
-    rows["Buses not supplied"] = (off, str(off))
+        rows["Highest loading (%)"] = number(top["loading_percent"], 1, f" on {top['branch']}",
+                                             ("Most loaded branch", top["branch"]))
     return rows
+
+
+def rows_used(columns):
+    """The rows of TOTAL_ROWS that at least one version has. The name of the case only if it differs."""
+    same_case = len({column["Case"].text for column in columns.values()}) < 2
+    return [row for row in TOTAL_ROWS if any(row in column for column in columns.values())
+            and not (row == "Case" and same_case)]
 
 
 def totals_table(results):
     """{version name: PowerFlowResult} -> a DataFrame of texts, one column per version."""
     columns = {name: totals(result) for name, result in results.items()}
-    names = list(dict.fromkeys(row for column in columns.values() for row in column))
+    names = rows_used(columns)
     table = pd.DataFrame({"": names})
     for version, column in columns.items():
-        table[version] = [column[row][1] if row in column else "–" for row in names]
+        table[version] = [column[row].text if row in column else "–" for row in names]
+    return table
+
+
+def totals_for_file(results):
+    """The same table for Excel or CSV: numbers stay numbers, so that they can be sorted and charted,
+    and the bus or branch a number belongs to has a row of its own. Empty where a version has none."""
+    columns = {name: totals(result) for name, result in results.items()}
+    labels, lines = [], []
+    for row in rows_used(columns):
+        cells = [column.get(row) for column in columns.values()]
+        labels.append(row)
+        lines.append([None if c is None else c.text if c.value is None else c.value for c in cells])
+        details = [None if c is None else c.detail for c in cells]
+        extra = next((d[0] for d in details if d), None)
+        if extra:
+            labels.append(extra)
+            lines.append([d[1] if d else None for d in details])
+    table = pd.DataFrame({"Quantity": labels})
+    for k, version in enumerate(columns):
+        table[version] = pd.Series([line[k] for line in lines], dtype=object)
     return table
 
 

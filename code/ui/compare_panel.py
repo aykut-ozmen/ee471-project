@@ -1,18 +1,19 @@
 """The Compare page: keep results under a name, and see two of them side by side."""
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QPushButton,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog, QLabel, QMessageBox, QPushButton,
                                QTabWidget, QVBoxLayout, QWidget)
 
-from compare import compare_branches, compare_buses, totals_table
+from checks import name_list
+from compare import compare_branches, compare_buses, totals_for_file, totals_table
 from engine import PowerFlowResult, Settings
-from ui.costs_panel import CostsPanel
 from ui.plots import PlotToolbar, label_buses, style_axes, style_legend
 from ui.popout import PopOut
 from ui.table_model import DataFrameModel, DataFrameView
@@ -29,12 +30,22 @@ class Version:
     tables: dict
     result: PowerFlowResult
     settings: Settings
-    n1: tuple = None          # (N−1 load limit, the Load sweep settings it was worked out with)
+    path: Path = None             # the case file it was opened from; None for a new case
+
+
+def same_scenario(a, b):
+    """True if two versions are the same case solved with the same settings."""
+    def inputs(version):
+        return {name: table for name, table in version.tables.items() if not name.startswith("Result_")}
+    x, y = inputs(a), inputs(b)
+    return a.settings == b.settings and x.keys() == y.keys() and all(x[name].equals(y[name]) for name in x)
 
 
 class ComparePanel(QWidget):
     restore_requested = Signal(object)        # a Version: make its case the open case again
     csv_requested = Signal(object, str)       # a DataFrame, and a name for the file
+    versions_changed = Signal()               # a version was kept, replaced or forgotten
+    bring_back_requested = Signal()           # the versions of the last time the program was open
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -43,10 +54,10 @@ class ComparePanel(QWidget):
 
         self.keep_button = QPushButton("Keep the latest run as…")
         self.keep_button.setToolTip("Stores the results together with the case, so that you can change the case\n"
-                                    "and compare, or go back to it later.")
+                                    "and compare, or go back to it later. A run without a solution can be kept too.")
         self.keep_button.clicked.connect(self.keep_dialog)
         self.restore_button = QPushButton("Go back to version B")
-        self.restore_button.setToolTip("Makes the case of version B the open case again.")
+        self.restore_button.setToolTip("Makes the case of version B the open case again, with the solver settings of its run.")
         self.restore_button.clicked.connect(lambda: self.restore_requested.emit(self.version(self.b_combo.currentText())))
         self.remove_button = QPushButton("Forget version B")
         self.remove_button.clicked.connect(lambda: self.remove(self.b_combo.currentText()))
@@ -59,6 +70,22 @@ class ComparePanel(QWidget):
         self.note = QLabel("Run a case and keep the result. Then change the case, run it again, and compare the two here.")
         self.note.setObjectName("note")
         self.note.setWordWrap(True)
+
+        # Shown at the start if versions were kept the last time (see MainWindow._find_previous_versions)
+        self.previous_label = QLabel()
+        self.previous_label.setWordWrap(True)
+        bring_back = QPushButton("Bring them back")
+        bring_back.clicked.connect(self.bring_back_requested.emit)
+        hide = QPushButton("Hide")
+        hide.setToolTip("They can be brought back the next time too, unless other versions are kept until then.")
+        hide.clicked.connect(lambda: self.offer_previous([]))
+        self.previous_row = QWidget()
+        previous_layout = QHBoxLayout(self.previous_row)
+        previous_layout.setContentsMargins(0, 0, 0, 0)
+        previous_layout.addWidget(self.previous_label, stretch=1)
+        previous_layout.addWidget(bring_back)
+        previous_layout.addWidget(hide)
+        self.previous_row.hide()
 
         self.totals_model = DataFrameModel()
         self.totals_view = DataFrameView(self.totals_model, stretch_last=False)
@@ -102,13 +129,22 @@ class ComparePanel(QWidget):
             background=self._background(lambda: self.branch_model, {"loading_percent_a": "a", "status_a": "a",
                                                                     "loading_percent_b": "b", "status_b": "b"}))
         self.tabs.addTab(DataFrameView(self.branch_model, stretch_last=False), "Lines and transformers")
-        self.costs = CostsPanel()
-        self.costs.csv_requested.connect(self.csv_requested.emit)
-        self.tabs.addTab(self.costs, "Costs")
+
+        self.save_button = QPushButton("Save table…")
+        self.save_button.setToolTip("Saves the totals of every version as an Excel workbook or a CSV file.")
+        self.save_button.clicked.connect(self._save_totals)
+        corner = QWidget()
+        corner_layout = QHBoxLayout(corner)
+        corner_layout.setContentsMargins(0, 0, 0, 2)
+        corner_layout.addWidget(self.save_button)
+        self.tabs.setCornerWidget(corner)
+        self.tabs.currentChanged.connect(                      # the button belongs to the totals only
+            lambda index: corner.setVisible(self.tabs.widget(index) is self.totals_view))
 
         layout = QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(self.note)
+        layout.addWidget(self.previous_row)
         layout.addLayout(pair_row)
         layout.addWidget(self.tabs, stretch=1)
         self.refresh()
@@ -120,29 +156,74 @@ class ComparePanel(QWidget):
     def version(self, name):
         return next((v for v in self.all_versions() if v.name == name), None)
 
-    def set_latest(self, tables, result, settings):
+    def set_latest(self, tables, result, settings, path=None):
         """The last run. It is always version B right after a run."""
-        self.latest = None if result is None else Version(LATEST, tables, result, settings)
+        self.latest = None if result is None else Version(LATEST, tables, result, settings, path)
         self.refresh(b=LATEST)
 
     def forget_all(self):
+        had_versions = bool(self.versions)
         self.versions, self.latest = [], None
         self.refresh()
+        if had_versions:
+            self.versions_changed.emit()
+
+    def offer_previous(self, names):
+        """Offer to bring back the versions with these names, from the last time. An empty list hides the offer."""
+        n = len(names)
+        self.previous_label.setText(f"{n} version{'' if n == 1 else 's'} from the last time: {name_list(names)}.")
+        self.previous_row.setVisible(n > 0)
 
     def keep_dialog(self):
         taken = {v.name for v in self.all_versions()}
         number = 1
         while f"Version {number}" in taken:
             number += 1
-        name, ok = QInputDialog.getText(self, "Keep the latest run", "Name of this version:",
-                                        text="Base case" if not self.versions else f"Version {number}")
-        if ok:
-            self.keep(name.strip() or f"Version {number}", self.latest)
+        text = "Base case" if not self.versions else f"Version {number}"
+        while True:
+            name, ok = QInputDialog.getText(self, "Keep the latest run", "Name of this version:", text=text)
+            if not ok:
+                return
+            name = name.strip() or f"Version {number}"
+            if name == LATEST:                                 # that is the name of the last run itself
+                name += " (kept)"
+            answer = self._may_replace(name)
+            if answer is None:
+                return
+            if answer:
+                self.keep(name, self.latest)
+                return
+            text = name                                        # another name: ask again, starting from this one
+
+    def kept(self, name):
+        """The version that was kept under this name, or None."""
+        return next((v for v in self.versions if v.name == name), None)
+
+    def _may_replace(self, name):
+        """True if the name is free, or its version may be replaced. False: another name. None: cancel."""
+        if self.kept(name) is None:
+            return True
+        buttons = QMessageBox.StandardButton
+        box = QMessageBox(QMessageBox.Icon.Question, "PowerFlow IQ", f"There is already a version called \"{name}\". Replace it?",
+                          buttons.Yes | buttons.No | buttons.Cancel, parent=self)
+        box.button(buttons.Yes).setText("Replace")
+        box.button(buttons.No).setText("Another name…")
+        box.setDefaultButton(buttons.No)
+        return {buttons.Yes: True, buttons.No: False}.get(buttons(box.exec()))
+
+    def add(self, wanted, version):
+        """Keep a version that the program makes itself (an outage, a tested injection, one of the last time).
+        It never replaces another one: if the name is taken by a different scenario, it gets a number,
+        e.g. "Before (2)". Returns the name it has."""
+        name, number = wanted, 1
+        while self.kept(name) is not None and not same_scenario(self.kept(name), version):
+            number += 1
+            name = f"{wanted} ({number})"
+        self.keep(name, version)
+        return name
 
     def keep(self, name, version):
         """Store a version under a name. A version that already has this name is replaced."""
-        if name == LATEST:
-            name += " (kept)"
         version = replace(version, name=name)
         names = [v.name for v in self.versions]
         if name in names:
@@ -150,10 +231,12 @@ class ComparePanel(QWidget):
         else:
             self.versions.append(version)
         self.refresh()
+        self.versions_changed.emit()
 
     def remove(self, name):
         self.versions = [v for v in self.versions if v.name != name]
         self.refresh()
+        self.versions_changed.emit()
 
     # ------------------------------------------------------------------ showing
     def refresh(self, a=None, b=None):
@@ -166,20 +249,20 @@ class ComparePanel(QWidget):
             combo.addItems(names)
             if names:
                 combo.setCurrentText(wanted if wanted in names else names[fallback])
-        self.keep_button.setEnabled(self.latest is not None and self.latest.result.converged)
+        self.keep_button.setEnabled(self.latest is not None)      # also without a solution: it is a finding too
+        self.save_button.setEnabled(bool(names))
         self.note.setVisible(len(names) < 2)
         self.totals_model.set_dataframe(totals_table({v.name: v.result for v in self.all_versions()}) if names else None)
         self._show_pair()
 
-    def set_limit(self, name, limit, params):
-        """The N−1 load limit of a version, worked out on the Costs tab."""
-        version = self.version(name)
-        if version is not None:
-            version.n1 = (limit, params)
+    def _save_totals(self):
+        """Every version in one table. The latest run is left out if it was kept under a name."""
+        kept = any(self.latest is not None and v.result is self.latest.result for v in self.versions)
+        shown = self.versions if kept else self.all_versions()
+        self.csv_requested.emit(totals_for_file({v.name: v.result for v in shown}), "scenario totals")
 
     def _show_pair(self):
         a, b = self.version(self.a_combo.currentText()), self.version(self.b_combo.currentText())
-        self.costs.set_versions(self.all_versions(), self.a_combo.currentText())
         kept = b is not None and b.name != LATEST
         self.restore_button.setEnabled(kept)
         self.remove_button.setEnabled(kept)

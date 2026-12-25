@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDialogButtonBo
                                QLabel, QListWidget, QRadioButton, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
 
 from ui.labels import DEFAULT_RESULT_UNITS, DEFAULT_UNITS, RESULT_UNIT_CHOICES, UNIT_CHOICES
+from ui.number_fields import select_whole_numbers
 from ui.theme import FONT_POINTS
 
 UNIT_ROWS = {"V": "Voltage", "P": "Active power", "Q": "Reactive power", "S": "Apparent power", "I": "Current"}
@@ -187,6 +188,7 @@ class SettingsDialog(QDialog):
         form.addRow(note)
         self._add_page("New case", model)
 
+        select_whole_numbers(self.stack)
         self.pages.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.pages.setCurrentRow(0)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel

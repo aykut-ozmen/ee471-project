@@ -72,10 +72,11 @@ class N1Panel(QWidget):
                      "cut_off_buses": "Buses cut off", "load_lost_mw": "Load lost (MW)",
                      "new_violations": "New V violations", "new_overloads": "New overloads",
                      "vm_min_pu": "Lowest |V| (pu)", "vm_min_bus": "At bus", "max_loading_percent": "Highest loading (%)",
-                     "max_loading_branch": "On branch", "violations": "All V violations", "overloads": "All overloads",
+                     "max_loading_branch": "On branch", "slack_p_mw": "Slack P (MW)", "slack_limit": "Slack P limit",
+                     "violations": "All V violations", "overloads": "All overloads",
                      "p_loss_mw": "P losses (MW)"},
             formats={"cut_off_buses": "{:.0f}", "load_lost_mw": "{:.1f}", "new_violations": "{:.0f}",
-                     "new_overloads": "{:.0f}", "vm_min_pu": "{:.4f}", "max_loading_percent": "{:.1f}",
+                     "new_overloads": "{:.0f}", "slack_p_mw": "{:.1f}", "vm_min_pu": "{:.4f}", "max_loading_percent": "{:.1f}",
                      "violations": "{:.0f}", "overloads": "{:.0f}", "p_loss_mw": "{:.3f}"},
             background=self._background)
         self.view = DataFrameView(self.model, stretch_last=False, front_columns=["outage", "from_bus", "to_bus", "result"])
@@ -180,7 +181,9 @@ class N1Panel(QWidget):
         self._set_headline(
             f"<b>{plural(len(result.table), 'outage')} in {result.time_s:.1f} s:</b> {verdict}{stopped}<br>"
             f"The base case already has {plural(over + under, 'voltage violation')} and "
-            f"{plural(base.count_overloads(), 'overloaded branch')}. \"New\" means not in the base case.")
+            f"{plural(base.count_overloads(), 'overloaded branch')}"
+            f"{', and its slack is outside its P limits' if base.slack_p_outside else ''}. "
+            f"\"New\" means not in the base case.")
         self._fill_table()
 
     def _fill_table(self):
@@ -197,6 +200,9 @@ class N1Panel(QWidget):
         self._show_details()
 
     def _background(self, row, column):
+        if column == "slack_limit":                         # a text if it is outside, NaN without a solution
+            limit = self.model.dataframe()["slack_limit"].iat[row]
+            return QColor(C.BAD_BACKGROUND) if isinstance(limit, str) and limit else None
         if column != "result":
             return None
         colour = {NO_SOLUTION: C.BAD_BACKGROUND, CUT_OFF: C.WARN_BACKGROUND,
@@ -245,8 +251,11 @@ class N1Panel(QWidget):
             parts.append("<b>Overloaded:</b> " + "; ".join(
                 mark(new, f"{html.escape(str(name))}, {html.escape(str(i))} – {html.escape(str(j))} {load:.0f}% (base {before:.0f}%)")
                 for name, i, j, load, new, before in branches[:30]) + (" …" if len(branches) > 30 else ""))
+        if detail["slack"]:
+            parts.append("<b>Slack outside its P limits:</b> " + "; ".join(
+                mark(new, f"{html.escape(str(bus))} {p:.1f} MW, {side} {limit:g} MW") for bus, p, side, limit, new in detail["slack"]))
         if len(parts) == 1:
-            parts.append("All voltages and loadings stay within their limits.")
+            parts.append("All voltages, loadings and the P of the slack stay within their limits.")
         self.details.setHtml("<p>" + "</p><p>".join(parts) + "</p>")
 
     def _compare(self):

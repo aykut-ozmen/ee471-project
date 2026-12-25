@@ -116,7 +116,12 @@ def save_table(table, path):
             import openpyxl  # noqa: F401
         except ImportError as error:
             raise ImportError(NEED_OPENPYXL) from error
-        table.to_excel(path, index=False, engine="openpyxl")
+        with pd.ExcelWriter(path, engine="openpyxl") as writer:
+            table.to_excel(writer, index=False)
+            sheet = writer.sheets["Sheet1"]
+            for cells in sheet.columns:                       # as wide as the longest text, within reason
+                longest = max((len(str(cell.value)) for cell in cells if cell.value is not None), default=8)
+                sheet.column_dimensions[cells[0].column_letter].width = min(longest + 2, 60)
     else:
         table.to_csv(path, index=False, encoding="utf-8-sig")
     return path

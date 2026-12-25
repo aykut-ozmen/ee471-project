@@ -3,10 +3,14 @@
     s = run_sweep(tables, settings, start=1.0, stop=3.0, step=0.1)
     s.points         one SweepPoint per load scale that converged, in order
     s.scale_max      the largest load scale with a solution
+    s.slack_limit    where the slack reaches its P limit, and s.gen_limit: where the first generators do
     s.table()        all the points as a DataFrame
 
 Every run starts from the solution of the one before, and the steps get smaller near the
 largest load. Stepping can't go past it, so the lower part of the PV curve isn't found.
+
+The sweep goes on when a P limit is passed: the equations still have a solution there, but the
+network can't run like that. So the two load scales are reported next to the largest load.
 """
 
 from dataclasses import dataclass, field, replace
@@ -18,9 +22,11 @@ import pandas as pd
 from checks import name_list
 from engine import Message, PowerFlowResult, plural, run_power_flow
 from stability import voltage_stability
+from topology import service_flags
 
 RESOLUTION = 0.001       # the largest load scale is found to within this
 RESERVE_USED_UP = 0.01   # with less than this part of all Qmax left, the reserve counts as used up
+PAST_P_LIMIT = "Past a P limit this dispatch isn't possible, although the equations still have a solution."
 SMOOTH_NOSE = 0.25       # at a smooth nose sigma_min is below this part of its starting value
 
 
@@ -52,6 +58,8 @@ class SweepPoint:
     p_loss_mw: float
     iterations: int
     snapshot: Snapshot = field(default=None, repr=False)
+    slack_p_mw: float = np.nan                             # what the slack supplies (all of them together)
+    slack_outside: list = field(default_factory=list)      # PowerFlowResult.slack_p_outside
 
 
 @dataclass(eq=False)
@@ -65,6 +73,10 @@ class SweepResult:
     scale_failed: float = np.nan             # the smallest scale that did not; NaN if the sweep never failed
     ended_at_limit: list = field(default_factory=list)   # generators that reach a Q limit just past scale_max
     q_limits_enforced: bool = False
+    # Where a P limit is reached, as the largest load scale (rounded down to 0.001) that keeps to it.
+    # None if it isn't reached. A scale below `start`: outside the limit from the first point on.
+    slack_limit: tuple = None                # (load scale, bus, "above" or "below", the limit in MW)
+    gen_limit: tuple = None                  # (load scale, [names of the generators])
     stopped: bool = False
     time_s: float = 0.0
     messages: list = field(default_factory=list)
@@ -102,6 +114,9 @@ class SweepResult:
             "load_scale": self.array("scale"), "p_load_mw": self.array("p_load_mw"),
             "iterations": [p.iterations for p in self.points], "sigma_min": self.array("sigma_min"),
             "q_reserve_mvar": self.array("q_reserve_mvar"), "p_loss_mw": self.array("p_loss_mw"),
+            "slack_p_mw": self.array("slack_p_mw"),
+            "slack_limit": ["; ".join(f"{side} {limit:g} MW at {bus}" for bus, _, side, limit in p.slack_outside)
+                            for p in self.points],
             "vm_min_pu": np.nanmin(v, axis=1), "vm_min_bus": [self.bus_names[k] for k in low],
             "buses_at_q_limit": ["; ".join(p.at_limit) for p in self.points],
             "critical_buses": ["; ".join(f"{bus} ({w:.2f})" for bus, w in p.critical) for p in self.points]})
@@ -130,10 +145,13 @@ def run_sweep(tables, settings, start=1.0, stop=3.0, step=0.1, scale_generators=
     sweep = SweepResult(label=label, start=start, stop=stop, step=step, scale_generators=scale_generators)
     previous = None
 
+    def at(scale):
+        return replace(settings, load_scale=scale, gen_scale=scale if scale_generators else 1.0)
+
     def solve(scale):
         """(result, stability, ok). ok: a solution at which the network can be operated. That means
         converged, on the upper part of the PV curve, and with Q limits that settled."""
-        wanted = replace(settings, load_scale=scale, gen_scale=scale if scale_generators else 1.0)
+        wanted = at(scale)
         failed = None
         for warm in ([previous, None] if previous is not None else [None]):
             result = run_power_flow(tables, wanted, start=warm)
@@ -154,7 +172,9 @@ def run_sweep(tables, settings, start=1.0, stop=3.0, step=0.1, scale_generators=
             at_limit=[bus for bus, limit in zip(result.bus_names, result.q_limit) if limit],
             q_reserve_mvar=result.q_reserve_mvar, sigma_min=np.nan if stability is None else stability.sigma_min,
             critical=[] if stability is None else stability.critical, p_loss_mw=result.p_loss_mw,
-            iterations=result.iterations, snapshot=Snapshot.of(result)))
+            iterations=result.iterations, snapshot=Snapshot.of(result),
+            slack_p_mw=float(sum(p for p, kind in zip(result.p_gen_mw, result.bus_types) if kind == "slack")),
+            slack_outside=result.slack_p_outside))
 
     scales = grid(start, stop, step)
 
@@ -200,9 +220,71 @@ def run_sweep(tables, settings, start=1.0, stop=3.0, step=0.1, scale_generators=
     sweep.scale_max = sweep.points[-1].scale
     sweep.last = previous
     sweep.q_limits_enforced = settings.enforce_q_limits
+    sweep.slack_limit = find_slack_limit(sweep, lambda scale, near: run_power_flow(tables, at(scale), start=near))
+    sweep.gen_limit = find_generator_limit(sweep, tables) if scale_generators else None
     sweep.time_s = perf_counter() - t_start
     sweep.messages.append(summary_message(sweep))
     return sweep
+
+
+def round_down(scale):
+    """To 0.001, so that a load scale shown as within a limit really is."""
+    return float(np.floor(scale * 1000 + 1e-6) / 1000)
+
+
+def find_slack_limit(sweep, solve):
+    """SweepResult.slack_limit. The step in which the slack passes its P limit is halved, as at the
+    largest load, until the load scale is known to within RESOLUTION. solve(scale, start) runs the case."""
+    k = next((k for k, point in enumerate(sweep.points) if point.slack_outside), None)
+    if k is None:
+        return None
+    bus, _, side, limit = sweep.points[k].slack_outside[0]
+    if k == 0:                                           # from the start: no load scale keeps to it
+        return -np.inf, bus, side, limit
+    low, high, near = sweep.points[k - 1].scale, sweep.points[k].scale, sweep.points[k - 1].snapshot
+    while high - low > RESOLUTION * (1 + 1e-9):
+        middle = (low + high) / 2
+        result = solve(middle, near)
+        if not result.converged:                         # both ends have a solution, so this isn't expected
+            break
+        if result.slack_p_outside:
+            high, (bus, _, side, limit) = middle, result.slack_p_outside[0]
+        else:
+            low = middle
+    return round_down(low), bus, side, limit
+
+
+def find_generator_limit(sweep, tables):
+    """SweepResult.gen_limit: P of the generators grows with the load, so each one reaches its limit at
+    limit / P. A generator at the slack bus is not counted, because the slack is checked as a whole."""
+    kind = dict(zip(sweep.first.bus_names, sweep.first.bus_types))
+    reached = {}
+    for g, on in zip(tables["Generator"].itertuples(), service_flags(tables["Generator"])):
+        if on and g.p_mw != 0 and kind[g.node] not in ("slack", "off"):
+            limit = getattr(g, "max_p_mw" if g.p_mw > 0 else "min_p_mw", np.nan)
+            reached[g.name] = limit / g.p_mw
+    first = min((scale for scale in reached.values() if np.isfinite(scale)), default=np.inf)
+    if first >= sweep.scale_max:
+        return None
+    return round_down(first), [name for name, scale in reached.items() if scale <= first + 1e-9]
+
+
+def p_limit_text(sweep):
+    """What the sweep says about P limits, e.g. "the slack at Bus 1 reaches its limit of 332.4 MW at loads
+    × 1.386; Gen 3 reaches its P limit at loads × 1.222". Empty if none is reached."""
+    parts = []
+    if sweep.slack_limit is not None:
+        scale, bus, side, limit = sweep.slack_limit
+        parts.append((scale, f"the slack at {bus} reaches its limit of {limit:g} MW at loads × {scale:.3f}" if scale >= sweep.start
+                      else f"the slack at {bus} is {side} its limit of {limit:g} MW already at loads × {sweep.start:g}"))
+    if sweep.gen_limit is not None:
+        scale, names = sweep.gen_limit
+        many = len(names) > 1
+        parts.append((scale, f"{name_list(names)} {'reach their P limits' if many else 'reaches its P limit'} at loads × {scale:.3f}"
+                      if scale >= sweep.start else
+                      f"{name_list(names)} {'are outside their P limits' if many else 'is outside its P limit'} "
+                      f"already at loads × {sweep.start:g}"))
+    return "; ".join(text for _, text in sorted(parts))
 
 
 def collapse_outlook(sweep):
@@ -251,15 +333,18 @@ def ended_by_limit(sweep):
 def summary_message(sweep):
     last = sweep.points[-1]
     text = f"Load sweep: {plural(len(sweep.points), 'solution')} in {sweep.time_s:.1f} s. "
+    limits = p_limit_text(sweep)
+    level = "warning" if limits else "info"
+    limits = f" P limits: {limits}. {PAST_P_LIMIT}" if limits else ""
     if not np.isfinite(sweep.scale_failed):
         why = "stopped" if sweep.stopped else "the end of the range"
-        return Message("info", f"{text}Solved up to load scale {sweep.scale_max:g} ({last.p_load_mw:.1f} MW), {why}.")
+        return Message(level, f"{text}Solved up to load scale {sweep.scale_max:g} ({last.p_load_mw:.1f} MW), {why}.{limits}")
     text += (f"The largest load scale with a solution is {sweep.scale_max:.3f} ({last.p_load_mw:.1f} MW). "
              f"Lowest |V| there: {np.nanmin(last.vm_pu):.4f} pu at {sweep.critical_bus()}.")
     if ended_by_limit(sweep):
         text += (f" The curve ends abruptly, because {name_list(sweep.ended_at_limit)} "
                  f"{'reaches its Q limit' if len(sweep.ended_at_limit) == 1 else 'reach their Q limits'} there.")
-    return Message("info", text)
+    return Message(level, text + limits)
 
 
 if __name__ == "__main__":

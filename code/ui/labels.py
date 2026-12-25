@@ -132,6 +132,8 @@ TABLE_DESCRIPTIONS = {
     ("Shunt", "p_mw"): "Active power consumed per section at the rated voltage.",
     ("Shunt", "q_mvar"): "Reactive power consumed per section at the rated voltage: negative for a capacitor, "
                          "positive for a reactor.",
+    ("ExternalGrid", "min_p_mw"): "Active power limit. A run warns when the slack supplies less.",
+    ("ExternalGrid", "max_p_mw"): "Active power limit. A run warns when the slack supplies more.",
     ("ExternalGrid", "p_mw"): "Not in the course's format; added by this program. P injected when the external "
                               "grid is not the slack (its bus is PQ).",
     ("ExternalGrid", "q_mvar"): "Not in the course's format; added by this program. Q injected when the external "

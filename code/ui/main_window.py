@@ -1,12 +1,13 @@
 """Main window of the power flow tool."""
 
 import math
+import os
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, QStandardPaths, Qt
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -23,13 +24,15 @@ from contingency import outage_case, run_n1
 from engine import (DEFAULT_VMAX_PU, DEFAULT_VMIN_PU, Message, Settings, case_voltage_limits, plural,
                     run_power_flow)
 from load_sweep import run_sweep
-from outage_limits import BEYOND, run_outage_limits
+from outage_limits import run_outage_limits
 from report import save_report
+from versions_file import read_versions, save_versions, solve_again
 from ui.action_panel import ActionPanel
 from ui.add_dialog import ELEMENT_WORDS, AddElementDialog
 from ui.compare_panel import ComparePanel, Version
 from ui.messages_panel import MessagesPanel
 from ui.n1_panel import N1Panel
+from ui.number_fields import select_whole_numbers
 from ui.plots import ProfilePlots, style_axes, style_legend
 from ui.popout import PopOut
 from ui.sensitivity_panel import SensitivityPanel
@@ -96,6 +99,13 @@ def badge_style(badge):
     return BADGE_STYLE.format(bg=getattr(C, BADGE_COLOURS[badge]))
 
 
+def tolerance_text(tol_pu):
+    text = f"{tol_pu:g}"
+    if float(text) != tol_pu:                       # more digits than :g shows
+        text = repr(tol_pu)
+    return text.replace("e-0", "e-")                # "1e-6", not "1e-06"
+
+
 class LimitSpinBox(QDoubleSpinBox):
     """A voltage limit in pu: either typed in (Manual) or only shown (From case)."""
 
@@ -146,6 +156,7 @@ class NewCaseDialog(QDialog):
         form.addRow("Base power (apparent) (MVA)", self.base_mva)
         form.addRow("Frequency", frequency)
         form.addRow(buttons)
+        select_whole_numbers(self)
 
     def values(self):
         return self.name_edit.text().strip() or "New case", self.base_mva.value(), float(chosen(self.f_group))
@@ -179,6 +190,7 @@ class MainWindow(QMainWindow):
         self._build_central()
         self._build_menu()
         self._build_status_bar()
+        select_whole_numbers(self)
         self._restore_window_state()
 
         self._apply_labels()
@@ -187,6 +199,7 @@ class MainWindow(QMainWindow):
         self.show_result(None)
         self._update_actions()
         self.dark_action.setChecked(self.prefs.dark)      # as last time
+        self._find_previous_versions()
 
     # ------------------------------------------------------------------ layout
     def _build_actions(self):
@@ -360,8 +373,8 @@ class MainWindow(QMainWindow):
         self.compare_panel = ComparePanel()
         self.compare_panel.restore_requested.connect(self.restore_version)
         self.compare_panel.csv_requested.connect(self.save_csv_dialog)
-        self.compare_panel.costs.limits_requested.connect(self.work_out_limits)
-        self.compare_panel.costs.stop_requested.connect(self._stop_job)
+        self.compare_panel.versions_changed.connect(self._save_versions)
+        self.compare_panel.bring_back_requested.connect(self.bring_back_versions)
         self.pages.addTab(self.compare_panel, "Compare")
         layout.addWidget(self.pages, stretch=1)
 
@@ -375,7 +388,7 @@ class MainWindow(QMainWindow):
         form = QFormLayout(box)
 
         defaults = Settings()
-        self.tol_edit = QLineEdit(f"{defaults.tol_pu:g}".replace("e-0", "e-"))   # "1e-6", not "1e-06"
+        self.tol_edit = QLineEdit(tolerance_text(defaults.tol_pu))
         self.tol_edit.setToolTip("Convergence limit for the largest power mismatch, in pu (e.g. 1e-6).")
         self.tol_edit.textChanged.connect(lambda: self.tol_edit.setStyleSheet(""))
 
@@ -650,7 +663,7 @@ class MainWindow(QMainWindow):
     def _build_status_bar(self):
         self.status_badge = QLabel()
         self.status_detail = QLabel()
-        self.alarm_badge = QLabel()               # shown only when there are voltage violations or overloads
+        self.alarm_badge = QLabel()               # shown only when something is outside its limits
         self.alarm_badge.setStyleSheet(badge_style("VIOLATIONS"))
         self.alarm_badge.hide()
         self.stale_badge = QLabel("OUT OF DATE")   # shown when the case changed after the last run
@@ -715,16 +728,91 @@ class MainWindow(QMainWindow):
                                f"{path.name} is not a complete case file. " + " ".join(missing))
             return
 
+        keep_versions = self._keep_versions()
+        if keep_versions is None:
+            return
         self.store.setValue("last_folder", str(path.parent))
-        self._show_case(tables, path)
+        self._show_case(tables, path, keep_versions=keep_versions)
         self.messages.add("info", f"Opened {path.name}: {tables['Network']['name'][0]}, "
                                   f"{len(tables['Node'])} buses, {len(tables['Line'])} lines, "
                                   f"{len(tables['Transformer'])} transformers.")
         self.messages.add_messages([Message(level, text) for level, text in check_case(tables)])
 
-    def _show_case(self, tables, path, keep_versions=False):
+    def _find_previous_versions(self):
+        """The versions kept on the Compare page are saved each time they change (_save_versions). At the start,
+        the file of the last time gets another name, so that this session doesn't overwrite it, and the
+        Compare page offers to bring its versions back."""
+        folder = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation))
+        self.versions_path, self.previous_path = folder / "versions.json", folder / "versions of last time.json"
+        self.versions_not_saved = False              # said once, not at every change
+        self.previous_versions = []
+        try:
+            if self.versions_path.exists():
+                os.replace(self.versions_path, self.previous_path)
+            self.previous_versions = read_versions(self.previous_path)
+        except (OSError, ValueError) as error:
+            self.messages.add("warning", f"The versions kept the last time could not be read: {error}")
+        if self.previous_versions:
+            self.compare_panel.offer_previous([v.name for v in self.previous_versions])
+            self.messages.add("info", f"The Compare page can bring back "
+                                      f"{plural(len(self.previous_versions), 'version')} from the last time.")
+
+    def _save_versions(self):
+        """Keep the file up to date with the Compare page, so that closing the program loses no version."""
+        versions = self.compare_panel.versions
+        try:
+            if versions:
+                save_versions(versions, self.versions_path)
+            else:
+                self.versions_path.unlink(missing_ok=True)
+        except (OSError, TypeError, ValueError) as error:
+            if not self.versions_not_saved:
+                self.messages.add("warning", f"The kept versions could not be saved, so closing the program would "
+                                             f"lose them: {error}")
+            self.versions_not_saved = True
+
+    def bring_back_versions(self):
+        """Solve the versions of the last time again, and put them on the Compare page."""
+        stored = self.previous_versions
+        if not stored or self._busy():
+            return
+
+        def show(solved):
+            different = []
+            for old, (result, same) in zip(stored, solved):
+                path = Path(old.case_file) if old.case_file else None
+                name = self.compare_panel.add(old.name, Version("", old.tables, result, old.settings, path))
+                if not same:
+                    different.append(name)
+            self.previous_versions = []
+            self.compare_panel.offer_previous([])
+            if not self.versions_not_saved:          # they are in this session's file now
+                self.previous_path.unlink(missing_ok=True)
+            self.messages.add("info", f"Brought back {plural(len(stored), 'version')} from the last time.")
+            if different:
+                self.messages.add("warning", f"Not the same solution as the last time: {name_list(different)}.")
+        self._start_job(lambda progress: [solve_again(v) for v in stored], show, "versions from the last time")
+
+    def _keep_versions(self):
+        """Before another case is opened: what should happen to the versions kept on the Compare page?
+        True: keep them. False: forget them (or there are none). None: don't open the other case."""
+        n = len(self.compare_panel.versions)
+        if n == 0:
+            return False
+        buttons = QMessageBox.StandardButton
+        box = QMessageBox(QMessageBox.Icon.Question, "PowerFlow IQ",
+                          f"The Compare page has {plural(n, 'kept version')}. Keep {'it' if n == 1 else 'them'}?\n\n"
+                          f"Buses and branches are matched by name, so comparing makes sense only between versions "
+                          f"of the same network.", buttons.Yes | buttons.No | buttons.Cancel, parent=self)
+        box.button(buttons.Yes).setText("Keep")
+        box.button(buttons.No).setText("Forget")
+        box.setDefaultButton(buttons.Yes)
+        return {buttons.Yes: True, buttons.No: False}.get(buttons(box.exec()))
+
+    def _show_case(self, tables, path, keep_versions=False, keep_studies=False):
         """Make `tables` the open case. path is None for a new case that has no file yet.
-        The versions on the Compare page are forgotten, unless the new case is one of them."""
+        keep_versions: the versions on the Compare page stay. keep_studies: so do the N−1 sweep and the
+        load sweep, marked as out of date (for going back to a version)."""
         add_optional_columns(tables)
         self.tables = tables
         self.case_path = path
@@ -737,13 +825,15 @@ class MainWindow(QMainWindow):
         self.show_result(None)   # results of the previous case no longer apply
         self.n1_panel.set_counts(tables)
         self.sweep_panel.set_counts(tables)
-        if keep_versions:                        # the studies stay, also as a reference for the next ones
+        if keep_studies:                         # they also serve as a reference for the next ones
             self.n1_panel.mark_stale()
             self.sweep_panel.mark_stale()
-            self.compare_panel.set_latest(None, None, None)
         else:
             self.n1_panel.clear()
             self.sweep_panel.clear()
+        if keep_versions:
+            self.compare_panel.set_latest(None, None, None)
+        else:
             self.compare_panel.forget_all()
         self._update_actions()
 
@@ -758,7 +848,10 @@ class MainWindow(QMainWindow):
         dialog = NewCaseDialog(self, self.prefs.base_mva, self.prefs.f_hz)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        self._show_case(empty_case(*dialog.values()), None)
+        keep_versions = self._keep_versions()
+        if keep_versions is None:
+            return
+        self._show_case(empty_case(*dialog.values()), None, keep_versions=keep_versions)
         self.messages.add("info", f"New case: {self.tables['Network']['name'][0]}. Add the buses first, "
                                   f"then the elements connected to them.")
 
@@ -883,6 +976,24 @@ class MainWindow(QMainWindow):
             settings.manual_vmin_pu, settings.manual_vmax_pu = vmin, vmax
         return settings
 
+    def _show_settings(self, settings):
+        """Put the settings of an earlier run back in the solver box (the opposite of _read_settings)."""
+        self.tol_edit.setText(tolerance_text(settings.tol_pu))
+        self.iter_spin.setValue(settings.max_iter)
+        if settings.manual_vmin_pu is None:
+            self.limits_combo.setCurrentText("From case")
+        else:
+            self.limits_combo.setCurrentText("Manual")
+            self.vmin_spin.show_manual(settings.manual_vmin_pu)
+            self.vmax_spin.show_manual(settings.manual_vmax_pu)
+        if settings.gen_scale != settings.load_scale:
+            self.same_scale_check.setChecked(False)
+        self.load_scale_spin.setValue(settings.load_scale)
+        self.gen_scale_spin.setValue(settings.gen_scale)
+        self.q_limits_check.setChecked(settings.enforce_q_limits)
+        self.auto_slack_check.setChecked(settings.auto_slack)
+        self.all_grids_check.setChecked(settings.all_grids_slack)
+
     def _scale_changed(self):
         """The generators follow the scale of the loads, unless the box is unticked."""
         same = self.same_scale_check.isChecked()
@@ -967,7 +1078,7 @@ class MainWindow(QMainWindow):
         self.last_settings = self.run_settings   # the report says which settings the results belong to
         self.messages.add_messages(result.messages)
         self.show_result(result)
-        self.compare_panel.set_latest(self.run_tables, result, self.run_settings)
+        self.compare_panel.set_latest(self.run_tables, result, self.run_settings, self.case_path)
         self.case_stale = self.edited_during_run
         self._update_stale_badge()
         errors = [m.text for m in result.messages if m.level == "error"]
@@ -1077,55 +1188,6 @@ class MainWindow(QMainWindow):
             self.sweep_panel.mark_stale()
         self._update_stale_badge()
 
-    def work_out_limits(self, names):
-        """The N−1 load limit of the kept versions (Compare → Costs), with the settings of the Load sweep page."""
-        if self.worker is not None:
-            return
-        p = self.sweep_panel
-        start, stop, step = p.start_spin.value(), p.stop_spin.value(), p.step_spin.value()
-        generators, q_limits = p.generators_check.isChecked(), p.limits_check.isChecked()
-        kinds = tuple(k for k, box in p.kind_checks.items() if box.isChecked()) or ("Line", "Transformer")
-        if stop <= start:
-            self.messages.add("error", f"The load sweep must end above the scale it starts from ({start:g}).")
-            return
-        params = (start, stop, step, generators, q_limits, kinds)
-        costs = self.compare_panel.costs
-        costs.limit_params = params
-        todo = [v for v in (self.compare_panel.version(n) for n in names)
-                if v is not None and (v.n1 is None or v.n1[1] != params)]
-        if not todo:
-            costs.recompute()
-            return
-        jobs = [(v.name, {k: df.copy() for k, df in v.tables.items()},
-                 replace(v.settings, enforce_q_limits=q_limits, load_scale=1.0, gen_scale=1.0)) for v in todo]
-
-        def work(progress):
-            found = {}
-            for i, (name, tables, settings) in enumerate(jobs):
-                share = lambda done, total, i=i: progress(i * 1000 + (1000 * done // total if total else 0),
-                                                          1000 * len(jobs))
-                study = run_outage_limits(tables, settings, start, stop, step, generators, kinds, share)
-                if study.stopped:
-                    break
-                if study.limit_row < 0:
-                    continue                                      # nothing to take out, or only load cut off
-                if study.table["result"].iat[study.limit_row] == BEYOND:
-                    limit = math.inf                              # every outage solved up to the end of the sweep
-                else:
-                    limit = study.limit if np.isfinite(study.limit) else 0.0     # 0: no solution even without load
-                found[name] = (limit, study.limit_outage)
-            return found
-
-        def show(found):
-            for name, (limit, outage) in found.items():
-                self.compare_panel.set_limit(name, limit, params)
-                self.messages.add("info", f"N−1 load limit of {name}: "
-                                          + (f"loads × {limit:.3f}, set by {outage}" if np.isfinite(limit)
-                                             else "above the end of the sweep"))
-        costs.set_busy(True)
-        self._start_job(work, show, "N−1 load limits of the versions", costs.show_progress,
-                        lambda: costs.set_busy(False))
-
     def sweep_outage(self, table, row):
         """The full load sweep of one outage, shown with the sweep without outages as the reference."""
         study = self.sweep_panel.outages
@@ -1175,9 +1237,9 @@ class MainWindow(QMainWindow):
             return result
 
         def show(result):
-            self.compare_panel.keep("N−1 base case", Version("", tables, base, settings))
-            self.compare_panel.keep(name, Version("", changed, result, settings))
-            self.compare_panel.refresh(a="N−1 base case", b=name)
+            a = self.compare_panel.add("N−1 base case", Version("", tables, base, settings, self.case_path))
+            b = self.compare_panel.add(name, Version("", changed, result, settings, self.case_path))
+            self.compare_panel.refresh(a=a, b=b)
             self.pages.setCurrentWidget(self.compare_panel)
         self._start_job(solve, show, name)
 
@@ -1203,9 +1265,9 @@ class MainWindow(QMainWindow):
             return result
 
         def show(result):
-            self.compare_panel.keep("Before", latest)
-            self.compare_panel.keep(name, Version("", changed, result, settings))
-            self.compare_panel.refresh(a="Before", b=name)
+            a = self.compare_panel.add("Before", latest)
+            b = self.compare_panel.add(name, Version("", changed, result, settings, latest.path))
+            self.compare_panel.refresh(a=a, b=b)
             self.messages.add("info", f"Tested {name}: " + (
                 f"P losses {latest.result.p_loss_mw:.3f} → {result.p_loss_mw:.3f} MW, "
                 f"voltage violations {sum(latest.result.count_violations())} → "
@@ -1214,16 +1276,25 @@ class MainWindow(QMainWindow):
         self._start_job(solve, show, f"testing {name}")
 
     def restore_version(self, version):
-        """Make the case of a version that was kept the open case again."""
+        """Make the case of a version that was kept the open case again, with the solver settings of its run."""
         if self.worker is not None:
             self.messages.add("warning", "Wait until the calculation has finished, then go back.")
             return
         if self._may_discard_changes():
             tables = {name: df.copy() for name, df in version.tables.items()}
-            self._show_case(tables, self.case_path, keep_versions=True)
+            same_network = self.tables is not None and \
+                str(tables["Network"]["name"][0]) == str(self.tables["Network"]["name"][0])
+            self._show_case(tables, version.path, keep_versions=True, keep_studies=same_network)
             self.modified = True                     # not the same as the file any more
             self._update_title()
-            self.messages.add("info", f"The open case is now the one of \"{version.name}\". Press F5 to run it.")
+            s = version.settings
+            self._show_settings(s)
+            self.messages.add("info", f"The open case and the solver box are now those of \"{version.name}\": loads × "
+                                      f"{s.load_scale:g}, generator P × {s.gen_scale:g}, generator Q limits "
+                                      f"{'enforced' if s.enforce_q_limits else 'not enforced'}. Press F5 to run it.")
+            if s.open_ended_branches != self.prefs.open_ended_branches:       # a preference: not changed here
+                self.messages.add("warning", f"Settings → Network model has changed since \"{version.name}\" was run, "
+                                             f"so the result can be different if a bus is out of service.")
 
     def save_csv_dialog(self, table, name):
         """Save a table of results as an Excel workbook or a CSV file."""
@@ -1333,7 +1404,8 @@ class MainWindow(QMainWindow):
         over, under = result.count_violations()
         overloads = result.count_overloads() if result.branch_flows is not None else 0
         alarms = ([f"{over + under} VOLTAGE VIOLATION{'S' if over + under > 1 else ''}"] if over or under else []) \
-            + ([f"{overloads} OVERLOAD{'S' if overloads > 1 else ''}"] if overloads else [])
+            + ([f"{overloads} OVERLOAD{'S' if overloads > 1 else ''}"] if overloads else []) \
+            + (["SLACK P LIMIT"] if result.slack_p_outside else [])
         if alarms:
             self.alarm_badge.setText("⚠ " + " · ".join(alarms))
             self.alarm_badge.show()
@@ -1546,7 +1618,7 @@ class MainWindow(QMainWindow):
             return ["PV curves", "Closeness to collapse", "Table", "Under each outage"][self.sweep_panel.tabs.currentIndex()] \
                 if self.sweep_panel.tabs.currentIndex() in (0, 1, 3) else "Load sweep"
         if page is self.compare_panel:
-            return "Costs" if self.compare_panel.tabs.currentWidget() is self.compare_panel.costs else "Compare"
+            return "Compare"
         if self.result is None:
             return "Getting started"
         return self.result_tabs.tabText(self.result_tabs.currentIndex())
