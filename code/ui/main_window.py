@@ -1663,7 +1663,7 @@ class MainWindow(QMainWindow):
         self.bus_model.header_tips = {"p_gen_mw": "P supplied by the generators and external grids at the bus",
                                       "q_gen_mvar": "Q supplied by the generators and external grids at the bus"}
         self.bus_model.scales = {c: f for c, f in [("p_gen_mw", kw), ("q_gen_mvar", kvar)] if f != 1.0}
-        self.bus_model.formats.update({"vm_pu": "{:.4f}" if V == "pu" else "{:.3f}",
+        self.bus_model.formats.update({"vm_pu": "{:.4f}" if units["V"] == "pu" else "{:.3f}",
                                        "vmin_pu": "{:.3f}", "vmax_pu": "{:.3f}"})
         self.branch_model.headers = {
             "branch": "Branch", "from_bus": "From", "to_bus": "To", "loading_percent": "Loading (%)",
