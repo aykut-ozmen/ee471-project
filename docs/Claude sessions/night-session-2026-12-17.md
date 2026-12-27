@@ -180,10 +180,10 @@ The course policy requires a statement with the tool, the purpose and the extent
 |---|---|
 | `topology.py`, `checks.py`, `sensitivity.py`, `report.py`, `ui/add_dialog.py`, `ui/sensitivity_panel.py` | New, written by Claude |
 | `network.py` | Your per-unit and T-to-π lines were moved into `branch_admittances` without changes. `Branch`, `bus_loads`, `q_limits`, `element_bus_types` and the handling of out-of-service elements are by Claude |
-| `solver.py` | `newton_raphson_q_limits` and `QLimitResult` are by Claude. `newton_raphson` changed by one line. `mismatch`, `jacobian`, `jacobian_sparse`, `jacobian_pattern` and `power_injections` didn't change |
+| `solver.py` | `newton_raphson_q_limits` and `QLimitResult` are by Claude. `newton_raphson` changed by one line. Your formulas in `mismatch`, `jacobian` and `jacobian_sparse` didn't change. Neither did `power_injections` and `jacobian_pattern`, which Claude had supplied in earlier sessions |
 | `results.py` | `branch_flows` is by Claude. `total_losses` and `bus_table` didn't change |
 | `engine.py` | Extended by Claude: topology, checks, Q limits, generator output, loading, sensitivities |
-| `case_io.py` | `save_case`, `empty_case`, `add_optional_columns` and the column lists are by Claude. `load_case` didn't change |
+| `case_io.py` | `save_case`, `empty_case`, `add_optional_columns` and the column lists are by Claude. `load_case`, which Claude had supplied for the first review, didn't change |
 | `ui/` and `README.md` | By Claude |
 
 The policy also says that AI may not "complete programming work with minimal personal contribution" unless the instructor allows it, and that you must be able to explain and change every line. This session covered only tonight's changes: the table above is not a statement for the whole project.

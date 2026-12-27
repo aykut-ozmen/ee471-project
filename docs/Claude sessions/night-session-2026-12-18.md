@@ -178,7 +178,7 @@ I built the program with PyInstaller on Linux, to see whether anything is missin
 | `engine.py`, `checks.py`, `sensitivity.py`, `report.py`, the rest of `ui/`, `README.md` | Extended by Claude |
 | `network.py` | `start_angles` and the `shift` of a branch are by Claude. In your T-model lines, `max(..., 0.0)` was added inside two square roots. Nothing else changed |
 | `solver.py` | `newton_raphson_q_limits` (by Claude, from last night) can now start from an earlier solution. `newton_raphson` also stops when a voltage is exactly 0. The formulas didn't change |
-| `case_io.py` | `tidy_columns` is by Claude. `load_case` didn't change |
+| `case_io.py` | `tidy_columns` is by Claude. `load_case`, which Claude had supplied for the first review, didn't change |
 | `results.py`, `topology.py`, `main.py` | Not changed |
 
 As last night, I wrote all of this in full, without skeletons. The policy wants you to be able to explain and change every line, and tonight added a lot of lines. So the list below matters more than any new feature.

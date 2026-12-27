@@ -17,9 +17,9 @@ It also reports the P and Q of the generators, the flow and loading of every lin
 ## Running the program
 
 ### Windows executable
-`release/PowerFlowFirstReview.exe` is the build shown at the first review (8 Dec), with the old Tkinter interface. The current version runs from the source code (below) until the final executable, `release/PowerFlowIQ.exe`, is built.
+`release/PowerFlowIQ.exe` is the current version. `release/PowerFlowFirstReview.exe` is the build shown at the first review (8 Dec), with the old Tkinter interface.
 
-Double-click the `.exe`. Python is not needed. The first start takes a few seconds while the program unpacks itself.
+Double-click `PowerFlowIQ.exe`. Python is not needed. The first start takes a few seconds while the program unpacks itself.
 
 If Windows shows "Windows protected your PC", choose **More info → Run anyway**.
 

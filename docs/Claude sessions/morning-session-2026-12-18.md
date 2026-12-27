@@ -72,7 +72,7 @@ Small changes elsewhere: `load_sweep.py` keeps a `Snapshot` of every solution (t
 | File | This morning |
 |---|---|
 | `outage_limits.py` | New, written by Claude |
-| `case_io.py` | `load_excel`, `save_excel`, `tables_to_save` and the Excel part of `load_case` / `save_case` are by Claude. Your JSON reading is unchanged |
+| `case_io.py` | `load_excel`, `save_excel`, `tables_to_save` and the Excel part of `load_case` / `save_case` are by Claude. The JSON reading, which Claude had supplied for the first review, is unchanged |
 | `load_sweep.py`, `stability.py`, `engine.py`, `ui/sweep_panel.py`, `ui/main_window.py`, `README.md`, `PowerFlowIQ.spec`, `requirements.txt`, `main.py` | Extended by Claude (see above). In `engine.py` only the check of the scales and the message fix |
 | Everything else | Not changed |
 
